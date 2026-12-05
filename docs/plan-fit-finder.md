@@ -103,6 +103,18 @@ Replace the fixed `vram_budget_gb = 11.0` with:
 Validate each phase with `python -m pytest -q` and `pyright`, plus one real run of
 the new command on a small model before moving on.
 
+## Progress
+
+- **Phase 0** done: checkpoint `b397a35`.
+- **Phase 1** done: `9f35507`.
+- **Phase 2** done, uncommitted at the time of writing.
+  - `llamactl machine` and `llamactl plan` exist; `core/estimate.py` was replaced by `core/gguf.py` and `core/project.py`.
+  - `vram_budget_gb` was replaced by `reserve_gb`. An old config gets a clear error.
+  - `sweep` shows a `proj` column next to the measured VRAM.
+  - First real `plan` on Qwen3.6-35B-A3B-MTP (q8_0 KV, reserve 1.5 GiB, about 0.8 GiB already in use) took 30 fit-params calls in 12 s.
+  - It reported that the configured `ctx_size = 262144` with `n_cpu_moe = 33` projects to 10.40 GiB, over the 9.66 GiB budget.
+  - Context 262144 needs `n_cpu_moe = 35`; at `n_cpu_moe = 33` the largest context is about 196k.
+
 ## Open questions
 
 - Does llama-fit-params count the MTP draft head? The crashed sweep measured

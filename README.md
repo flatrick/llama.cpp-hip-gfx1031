@@ -291,11 +291,25 @@ context: take a baseline snapshot, send a large-context request, press Enter,
 and the delta table shows exactly which memory categories (VRAM, GTT, CPU,
 shared) changed and by how much.
 
+### `llamactl machine` and `llamactl plan` — instant projection
+
+```bash
+python -m llamactl machine                       # VRAM now, who holds it, budget, tools
+python -m llamactl plan qwen3.6-35b-a3b-mtp      # MoE: smallest n_cpu_moe per context
+python -m llamactl plan MODEL --cache f16 q8_0   # dense: largest context per KV type
+```
+
+`plan` asks llama.cpp's own `llama-fit-params` (~0.4 s per call, no weights
+loaded) and bisects `n_cpu_moe` / context against the live budget
+`total VRAM - VRAM in use now - reserve_gb` (`--reserve`, `--budget` override).
+Memory the projection can't see is added as a printed margin: MTP/draft context
+(+0.75 GiB) and a vision projector unless `no_mmproj` (+1.10 GiB); `--extra`
+overrides. Confirm the suggestion with `llamactl sweep`.
+
 ### `llamactl sweep` — measured fit and speed
 
-`vram_calc.py` and llamactl's estimate *predict* VRAM; `llamactl sweep`
-*measures* it. Each arm launches llama-server (container or native, same path as
-the dashboard), waits for load, records the server's own VRAM and GTT, the
+`llamactl plan` *projects* VRAM; `llamactl sweep` *measures* it. Each arm
+launches llama-server (native by default, or container), waits for load, records the server's own VRAM and GTT, the
 context the server actually granted, and one request's prefill/decode tok/s
 (plus MTP draft acceptance), then stops it. Equivalent of
 `lemonade-server-api-scripts`' `sweep_ctx.py` / `sweep_moe.py`.
@@ -313,11 +327,11 @@ python -m llamactl sweep fit qwen3.6-35b-a3b-mtp --fit-target 1536 --fit-ctx 327
 ```
 
 Common flags: `--backend`, `--mode`, `--preset`, `--set key=value` (any setting,
-for every arm), `--budget GiB` (default `vram_budget_gb`), `--no-generate`,
+for every arm), `--reserve GiB` / `--budget GiB`, `--no-generate`,
 `--prompt-tokens N`, `--json out.json`.
 
-Verdicts: `ok`, `tight` (whole-GPU free < `--min-free`), `over` (server VRAM >
-budget), `spill?` (GTT grew > 0.25 GiB over the sweep's lowest reading — VRAM
+Verdicts: `ok`, `tight` (whole-GPU free after load < reserve), `over` (server
+VRAM > budget), `spill?` (GTT grew > 0.25 GiB over the sweep's lowest reading — VRAM
 plateaus when this happens, so VRAM alone can't show it), `clamped` (granted ctx
 ≠ requested; excluded from the line), `fit-failed` (llama.cpp's `--fit` only
 *warns* on failure), `fail` (didn't load; log tail shown).
@@ -326,8 +340,8 @@ Notes:
 - It refuses to start if anything already answers on the configured port.
 - Arms run with `--verbosity 4`: llama.cpp prints buffer sizes, "offloaded N/M
   layers" and fit's decisions only at trace level, and the sweep parses them.
-- `est` is llamactl's GGUF estimate; it ignores `n_cpu_moe`, so for MoE models
-  only the measured column is meaningful.
+- `proj` is llama-fit-params' projection for the arm (without MTP/mmproj), so
+  each row shows projected next to measured.
 - Any explicit `n_gpu_layers` other than `-1`, and any `n_cpu_moe`, turns
   `--fit` off; `sweep fit` drops those keys for its arm.
 
