@@ -35,7 +35,7 @@ def _err(stderr: str = "oops") -> subprocess.CompletedProcess:
 def _global_cfg(**kwargs) -> GlobalConfig:
     defaults = dict(
         default_backend="rocm", default_mode="container",
-        port=8080, vram_budget_gb=11.0,
+        port=8080, reserve_gb=1.5,
         hf_cache=Path("/tmp/hf"), llama_cache=Path("/tmp/llama"),
         name_prefix="llamactl",
     )

@@ -8,8 +8,8 @@ through llamactl's own launch path (container or native) instead of Lemonade's
          on the two smallest honoured points and reports the largest context
          inside the budget. Points that stop tracking the line are flagged.
   moe  — walks n_cpu_moe from high to low at a fixed context and reports the
-         smallest value inside the budget (estimate.py ignores n_cpu_moe, so
-         this can only be measured).
+         smallest value inside the budget (`llamactl plan` projects the
+         same thing in seconds; this confirms it with real launches).
   fit  — one launch with upstream's --fit doing the sizing (ctx_size,
          n_gpu_layers, n_cpu_moe left unset); reports what it chose.
 
@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from llamactl.core.config import GlobalConfig, ModelConfig, resolve_settings
-from llamactl.core.estimate import estimate_vram
+from llamactl.core.project import ProjectionError, Projector
 from llamactl.core.lifecycle import (
     ServerInfo,
     ServerState,
@@ -51,6 +51,7 @@ from llamactl.core.lifecycle import (
     resolve_image,
     stop_server,
 )
+from llamactl.core.machine import GpuMem, read_gpu_mem
 from llamactl.core.monitor import VramSnapshot, check_health, read_server_vram_snapshot
 from llamactl.core.runtime import _default_runner, container_state, find_runtime
 
@@ -129,38 +130,6 @@ def parse_load_log(text: str) -> LoadFacts:
     if reduced:
         facts.fit_ctx_reduced = (int(reduced[-1][0]), int(reduced[-1][1]))
     return facts
-
-
-# ── GPU-wide memory (sysfs) ───────────────────────────────────────────────────
-
-@dataclass(frozen=True)
-class GpuMem:
-    vram_used_gib: float
-    vram_total_gib: float
-    gtt_used_gib: float
-
-    @property
-    def vram_free_gib(self) -> float:
-        return self.vram_total_gib - self.vram_used_gib
-
-
-def read_gpu_mem(drm_root: str = "/sys/class/drm") -> GpuMem | None:
-    """Whole-GPU VRAM/GTT from amdgpu sysfs (no root needed), or None.
-
-    Picks the card with the largest VRAM, i.e. the discrete GPU.
-    """
-    best: GpuMem | None = None
-    for card in sorted(Path(drm_root).glob("card*/device")):
-        try:
-            total = int((card / "mem_info_vram_total").read_text())
-            used = int((card / "mem_info_vram_used").read_text())
-            gtt = int((card / "mem_info_gtt_used").read_text())
-        except (OSError, ValueError):
-            continue
-        mem = GpuMem(used / 2**30, total / 2**30, gtt / 2**30)
-        if best is None or mem.vram_total_gib > best.vram_total_gib:
-            best = mem
-    return best
 
 
 # ── HTTP helpers ──────────────────────────────────────────────────────────────
@@ -560,12 +529,15 @@ def fit_arm(fit_target_mib: int, fit_ctx: int) -> Arm:
 
 # ── Glue for CLI callers ──────────────────────────────────────────────────────
 
-def estimator(model: ModelConfig, global_cfg: GlobalConfig) -> Callable[[dict[str, Any]], float | None]:
+def projection_estimator(projector: Projector | None) -> Callable[[dict[str, Any]], float | None]:
+    """llama-fit-params' GPU projection (GiB) for an arm's settings, or None."""
     def _est(settings: dict[str, Any]) -> float | None:
-        if not settings.get("ctx_size"):
+        if projector is None or not settings.get("ctx_size"):
             return None
-        est = estimate_vram(model, settings, global_cfg)
-        return None if est is None else est.total_gb
+        try:
+            return projector.project(settings).gpu_self_gib
+        except ProjectionError:
+            return None
     return _est
 
 

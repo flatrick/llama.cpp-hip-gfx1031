@@ -18,7 +18,9 @@ class GlobalConfig:
     default_backend: str = "rocm"
     default_mode: str = "native"  # container is for A/B builds only
     port: int = 8080
-    vram_budget_gb: float = 11.0
+    # VRAM (GiB) to leave free for other processes; the model budget is
+    # computed live as total - used_now - reserve (core/machine.py).
+    reserve_gb: float = 1.5
     hf_cache: Path = Path("~/.cache/huggingface").expanduser()
     llama_cache: Path = Path("~/.cache/llama.cpp").expanduser()
     name_prefix: str = "llamactl"
@@ -162,9 +164,12 @@ def load_global(path: Path) -> GlobalConfig:
     if "port" in data:
         kwargs["port"] = _require_int(path, "port", data["port"])
     if "vram_budget_gb" in data:
-        kwargs["vram_budget_gb"] = _require_float(
-            path, "vram_budget_gb", data["vram_budget_gb"]
+        raise ConfigError(
+            f"{path}: vram_budget_gb was replaced by reserve_gb (VRAM to leave for other "
+            "processes); the budget is now computed live from the GPU's free VRAM"
         )
+    if "reserve_gb" in data:
+        kwargs["reserve_gb"] = _require_float(path, "reserve_gb", data["reserve_gb"])
     if "hf_cache" in data:
         kwargs["hf_cache"] = Path(
             _require_str(path, "hf_cache", data["hf_cache"])

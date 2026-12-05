@@ -1,0 +1,125 @@
+"""Shared plumbing for the llamactl subcommands: model/config loading, --set,
+live budget, and the llama-fit-params projector."""
+from __future__ import annotations
+
+import argparse
+import shutil
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from llamactl.core.config import (
+    ConfigError,
+    GlobalConfig,
+    ModelConfig,
+    load_global,
+    load_model,
+    resolve_settings,
+)
+from llamactl.core.gguf import ModelFacts, model_facts, resolve_gguf_path
+from llamactl.core.machine import GpuMem, budget_gib, read_gpu_mem
+from llamactl.core.project import Projector
+
+
+class CliError(Exception):
+    """A user-facing problem; printed as `error: ...` with exit code 2."""
+
+
+def parse_set(items: list[str]) -> dict[str, Any]:
+    """`key=value` pairs; values parsed as TOML scalars, else kept as strings."""
+    out: dict[str, Any] = {}
+    for item in items:
+        key, sep, raw = item.partition("=")
+        if not sep or not key.strip():
+            raise CliError(f"--set expects key=value, got {item!r}")
+        try:
+            out[key.strip()] = tomllib.loads(f"v = {raw}")["v"]
+        except tomllib.TOMLDecodeError:
+            out[key.strip()] = raw
+    return out
+
+
+def add_model_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("model", help="model id (configs/models/<id>.toml)")
+    p.add_argument("--backend", help="rocm | vulkan (default: llamactl.toml)")
+    p.add_argument("--preset", help="apply a model preset first")
+    p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                   help="override any setting, e.g. --set cache_type_k=q8_0 (repeatable)")
+
+
+def add_budget_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--reserve", type=float, metavar="GIB",
+                   help="VRAM to leave for other processes (default: reserve_gb)")
+    p.add_argument("--budget", type=float, metavar="GIB",
+                   help="fixed model budget instead of total - used now - reserve")
+
+
+@dataclass
+class ModelContext:
+    repo_root: Path
+    global_cfg: GlobalConfig
+    model: ModelConfig
+    backend: str
+    settings: dict[str, Any]
+
+
+def load_model_context(args: argparse.Namespace, repo_root: Path) -> ModelContext:
+    try:
+        global_cfg = load_global(repo_root / "configs" / "llamactl.toml")
+        path = repo_root / "configs" / "models" / f"{args.model}.toml"
+        if not path.exists():
+            avail = ", ".join(sorted(p.stem for p in path.parent.glob("*.toml")))
+            raise CliError(f"no model config {path}\n  available: {avail or '(none)'}")
+        model = load_model(path)
+        backend = args.backend or global_cfg.default_backend
+        settings = resolve_settings(model, args.preset, backend, parse_set(args.set))
+    except ConfigError as exc:
+        raise CliError(f"config: {exc}") from exc
+    return ModelContext(repo_root, global_cfg, model, backend, settings)
+
+
+@dataclass(frozen=True)
+class Budget:
+    gib: float
+    gpu: GpuMem | None
+    reserve_gib: float
+    fixed: bool
+
+    def describe(self) -> str:
+        if self.fixed or self.gpu is None:
+            return f"budget {self.gib:.2f} GiB (fixed)"
+        g = self.gpu
+        return (f"GPU {g.vram_total_gib:.2f} GiB · in use now {g.vram_used_gib:.2f} · "
+                f"reserve {self.reserve_gib:.2f} → budget {self.gib:.2f} GiB for the model")
+
+
+def live_budget(args: argparse.Namespace, global_cfg: GlobalConfig) -> Budget:
+    reserve = args.reserve if getattr(args, "reserve", None) is not None else global_cfg.reserve_gb
+    gpu = read_gpu_mem()
+    if getattr(args, "budget", None) is not None:
+        return Budget(args.budget, gpu, reserve, fixed=True)
+    if gpu is None:
+        raise CliError("cannot read GPU memory from sysfs; pass --budget GIB")
+    return Budget(budget_gib(gpu, reserve), gpu, reserve, fixed=False)
+
+
+def local_model(ctx: ModelContext) -> ModelFacts:
+    path = resolve_gguf_path(ctx.model.hf, ctx.global_cfg)
+    if path is None:
+        raise CliError(
+            f"{ctx.model.hf} is not downloaded (looked in {ctx.global_cfg.llama_cache} and "
+            f"{ctx.global_cfg.hf_cache}); start it once with run.py or "
+            f"`llama-server -hf {ctx.model.hf}` to fetch it"
+        )
+    try:
+        return model_facts(path)
+    except (OSError, ValueError) as exc:
+        raise CliError(f"cannot read {path}: {exc}") from exc
+
+
+def make_projector(ctx: ModelContext, facts: ModelFacts, binary: str | None = None) -> Projector:
+    exe = binary or shutil.which("llama-fit-params")
+    if not exe:
+        raise CliError("llama-fit-params not found in PATH (it ships with llama.cpp)")
+    return Projector(exe, facts.path, backend=ctx.backend)

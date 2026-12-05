@@ -3,7 +3,8 @@
 default_backend = "rocm"      # rocm | vulkan
 default_mode = "native"       # native | container (container = A/B builds)
 port = 8080
-vram_budget_gb = 11.0         # warn threshold on the 12 GB gfx1031 card
+reserve_gb = 1.5              # VRAM to leave for other processes (desktop, browser);
+                              # model budget = total - used now - reserve
 name_prefix = "llamactl"      # container-name / label prefix
 
 # Cache mounts (defaults shown; uncomment to override)

@@ -8,26 +8,19 @@ from __future__ import annotations
 
 import argparse
 import sys
-import tomllib
 from pathlib import Path
-from typing import Any
 
+from llamactl.cli_common import (
+    CliError,
+    add_budget_args,
+    add_model_args,
+    live_budget,
+    load_model_context,
+    local_model,
+    make_projector,
+)
 from llamactl.core import sweep as sw
-from llamactl.core.config import ConfigError, load_global, load_model
-
-
-def _parse_set(items: list[str]) -> dict[str, Any]:
-    """`key=value` pairs; values parsed as TOML scalars, else kept as strings."""
-    out: dict[str, Any] = {}
-    for item in items:
-        key, sep, raw = item.partition("=")
-        if not sep or not key:
-            raise SystemExit(f"--set expects key=value, got {item!r}")
-        try:
-            out[key.strip()] = tomllib.loads(f"v = {raw}")["v"]
-        except tomllib.TOMLDecodeError:
-            out[key.strip()] = raw
-    return out
+from llamactl.core.project import Projector
 
 
 def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
@@ -35,19 +28,12 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
     kinds = sp.add_subparsers(dest="sweep_kind", required=True)
 
     def common(p: argparse.ArgumentParser) -> None:
-        p.add_argument("model", help="model id (configs/models/<id>.toml)")
-        p.add_argument("--backend", help="rocm | vulkan (default: llamactl.toml)")
+        add_model_args(p)
+        add_budget_args(p)
         p.add_argument("--mode", choices=["container", "native"],
                        help="default: llamactl.toml")
-        p.add_argument("--preset", help="apply a model preset first")
         p.add_argument("--image", help="container image override")
         p.add_argument("--binary", help="native llama-server path (default: PATH)")
-        p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
-                       help="extra setting for every arm, e.g. --set cache_type_k=q8_0")
-        p.add_argument("--budget", type=float,
-                       help="per-server VRAM budget in GiB (default: vram_budget_gb)")
-        p.add_argument("--min-free", type=float, default=1.2,
-                       help="GiB of whole-GPU VRAM to leave free (default: 1.2)")
         p.add_argument("--max-tokens", type=int, default=160)
         p.add_argument("--prompt-tokens", type=int, default=2048,
                        help="approx. prompt length for the prefill sample (default: 2048)")
@@ -55,7 +41,7 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
                        help="measure memory only, skip the speed sample")
         p.add_argument("--load-timeout", type=float, default=900.0, metavar="S")
         p.add_argument("--json", type=Path, metavar="PATH", help="also write results as JSON")
-        p.set_defaults(repo_root=repo_root)
+        p.set_defaults(repo_root=repo_root, func=run)
 
     ctx = kinds.add_parser("ctx", help="VRAM vs context size; largest context inside the budget")
     common(ctx)
@@ -86,7 +72,7 @@ def _f(v: float | None, fmt: str, dash: str = "-") -> str:
     return dash if v is None else format(v, fmt)
 
 
-HEADER = (f"{'arm':>12}{'ctx':>9}{'load s':>8}{'VRAM':>7}{'GTT':>6}{'est':>7}"
+HEADER = (f"{'arm':>12}{'ctx':>9}{'load s':>8}{'VRAM':>7}{'GTT':>6}{'proj':>7}"
           f"{'free':>6}{'pp t/s':>8}{'tg t/s':>8}{'draft':>9}  verdict")
 
 
@@ -176,24 +162,13 @@ def _print_fit_summary(results: list[sw.ArmResult], model_id: str, fit_target: i
 # ── Entry ─────────────────────────────────────────────────────────────────────
 
 def run(args: argparse.Namespace) -> int:
-    repo_root: Path = args.repo_root
-    try:
-        global_cfg = load_global(repo_root / "configs" / "llamactl.toml")
-        model_path = repo_root / "configs" / "models" / f"{args.model}.toml"
-        if not model_path.exists():
-            print(f"no model config {model_path}", file=sys.stderr)
-            return 2
-        model = load_model(model_path)
-        backend = args.backend or global_cfg.default_backend
-        mode = args.mode or global_cfg.default_mode
-        base = sw.base_settings_for(model, args.preset, backend, _parse_set(args.set))
-    except ConfigError as exc:
-        print(f"config error: {exc}", file=sys.stderr)
-        return 2
-
-    budget = args.budget if args.budget is not None else global_cfg.vram_budget_gb
+    ctx = load_model_context(args, args.repo_root)
+    model, backend, base, global_cfg = ctx.model, ctx.backend, ctx.settings, ctx.global_cfg
+    mode = args.mode or global_cfg.default_mode
+    # Budget is fixed before the first launch (no server of ours running yet).
+    budget = live_budget(args, global_cfg)
     opts = sw.SweepOptions(
-        budget_gib=budget, min_free_gib=args.min_free, max_tokens=args.max_tokens,
+        budget_gib=budget.gib, min_free_gib=budget.reserve_gib, max_tokens=args.max_tokens,
         prompt_tokens=args.prompt_tokens, generate=not args.no_generate,
         load_timeout_s=args.load_timeout,
     )
@@ -208,35 +183,38 @@ def run(args: argparse.Namespace) -> int:
     else:
         arms = [sw.fit_arm(args.fit_target, args.fit_ctx)]
 
+    projector: Projector | None
+    try:
+        projector = make_projector(ctx, local_model(ctx))
+    except CliError as exc:
+        projector = None
+        print(f"(no projection column: {exc})", file=sys.stderr)
+
     try:
         env = sw.make_env(global_cfg=global_cfg, model=model, backend=backend, mode=mode,
-                          state_dir=repo_root / "state", image=args.image, binary=args.binary)
+                          state_dir=args.repo_root / "state", image=args.image,
+                          binary=args.binary)
     except sw.SweepError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
+        raise CliError(str(exc)) from exc
 
-    gpu = env.gpu_mem()
-    idle = f"GPU VRAM used before: {gpu.vram_used_gib:.2f}/{gpu.vram_total_gib:.2f} GiB" if gpu \
-        else "GPU VRAM: sysfs unavailable"
-    print(f"{model.id} · {backend}/{mode} · budget {budget:.2f} GiB per server · {idle}")
-    print("VRAM/GTT = this server's own allocation; free = whole GPU after load; "
-          "est = llamactl estimate (ignores n_cpu_moe)\n")
+    print(f"{model.id} · {backend}/{mode} · {budget.describe()}")
+    print("VRAM/GTT = this server's own allocation; proj = llama-fit-params projection "
+          "(excludes MTP/mmproj); free = whole GPU after load\n")
     print(HEADER)
 
     try:
         results = sw.run_arms(env, base, arms, global_cfg.port, opts,
-                              estimate=sw.estimator(model, global_cfg),
+                              estimate=sw.projection_estimator(projector),
                               on_result=lambda r: print(_row(r), flush=True),
                               stop_when=stop_when)
     except sw.SweepError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
+        raise CliError(str(exc)) from exc
     except KeyboardInterrupt:
         print("\ninterrupted (the current arm's server was stopped)", file=sys.stderr)
         return 130
 
     if args.sweep_kind == "ctx":
-        _print_ctx_summary(results, budget)
+        _print_ctx_summary(results, budget.gib)
     elif args.sweep_kind == "moe":
         _print_moe_summary(results, model.id)
     else:
@@ -245,7 +223,7 @@ def run(args: argparse.Namespace) -> int:
     if args.json:
         args.json.write_text(sw.results_to_json(results, {
             "model": model.id, "backend": backend, "mode": mode, "kind": args.sweep_kind,
-            "budget_gib": budget,
+            "budget_gib": budget.gib, "reserve_gib": budget.reserve_gib,
         }))
         print(f"\nwrote {args.json}")
     return 0

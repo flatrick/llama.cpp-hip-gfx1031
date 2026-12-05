@@ -10,7 +10,7 @@ import pytest
 from llamactl.core import sweep as sw
 from llamactl.core.lifecycle import ServerInfo, ServerState
 from llamactl.core.monitor import VramSnapshot
-from llamactl.sweep_cli import _parse_set
+from llamactl.cli_common import parse_set as _parse_set
 
 GIB = sw.GIB_KIB
 
