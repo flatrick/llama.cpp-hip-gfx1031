@@ -6,7 +6,7 @@ you want left for everything else (desktop, browser, a second model):
     budget = total - used_now - reserve
 
 Measured live rather than assumed, because the desktop alone moves usable
-context by tens of thousands of tokens (docs/findings-2026-09-11.md §5).
+context by tens of thousands of tokens.
 """
 from __future__ import annotations
 

@@ -1,19 +1,21 @@
-# Debugging llama-server on ROCm
+# Debugging llama-server VRAM on ROCm
+
+Use these when a model's measured VRAM doesn't match what llama.cpp reports, or
+when VRAM grows while a server runs. Start with the cheap checks:
+
+- `python -m llamactl sweep ...` reports, per launch, the server's own VRAM and
+  GTT (from `/proc/<pid>/fdinfo`), the `llama-fit-params` projection, and the
+  per-device buffer sizes from the load log. A gap between measured and
+  projected VRAM is memory llama.cpp doesn't account for; GTT growth means
+  allocations spilled to system RAM.
+- `python -m llamactl machine` shows which other processes hold VRAM.
+
+The tools below go deeper. Examples use the native `llama-server`; for a
+container, pass the same environment variables with `-e`.
 
 ---
 
 ## Memory Usage
-
-When llama-server reports its memory breakdown, a large portion of VRAM can show
-up as "unaccounted" — not tracked by llama.cpp but consumed by the ROCm/HIP
-runtime. On the RX 6700 XT, the main cause we have now confirmed is KV-cache
-dequantization: if `--cache-type-k` or `--cache-type-v` is anything other than
-`f16`, ROCm keeps dequantized copies of both K and V and those buffers live in
-the HIP caching pool. In the tested `q8_0` runs this adds roughly 8–9 GB of
-runtime-managed memory depending on model and context size.
-
-The tools below help trace where that memory goes and confirm whether you are
-seeing the same behavior on a different model or setup.
 
 ### Quick: GEM buffer objects (host-side, no container changes)
 
@@ -37,13 +39,15 @@ Poll total VRAM usage from sysfs:
 
 ```bash
 # One-shot
-cat /sys/class/drm/card0/device/mem_info_vram_used | numfmt --to=iec
+cat /sys/class/drm/card1/device/mem_info_vram_used | numfmt --to=iec
 
 # Live monitoring
-watch -n 1 'cat /sys/class/drm/card0/device/mem_info_vram_used | numfmt --to=iec'
+watch -n 1 'cat /sys/class/drm/card1/device/mem_info_vram_used | numfmt --to=iec'
 ```
 
-Available counters at `/sys/class/drm/card0/device/`:
+On this machine the RX 6700 XT is `card1`; the card with the largest
+`mem_info_vram_total` is the discrete GPU. Available counters in its `device/`
+directory:
 
 | File | What it shows |
 |------|---------------|
@@ -56,20 +60,12 @@ Available counters at `/sys/class/drm/card0/device/`:
 
 ### Medium: HIP API tracing via environment variables
 
-Trace all HIP memory API calls (hipMalloc, hipFree, etc.) by passing
-environment variables to the container:
+Trace all HIP memory API calls (hipMalloc, hipFree, etc.) through environment
+variables:
 
 ```bash
-docker run --rm \
-  --device /dev/kfd --device /dev/dri \
-  --group-add video --group-add render \
-  -e AMD_LOG_LEVEL=4 \
-  -e AMD_LOG_MASK=0x401 \
-  -e AMD_LOG_LEVEL_FILE=/tmp/vram_trace.log \
-  -v /tmp:/tmp \
-  "$ROCM_IMAGE" \
-    -hf "unsloth/Qwen3.5-2B-GGUF:UD-Q5_K_XL" \
-    ...
+AMD_LOG_LEVEL=4 AMD_LOG_MASK=0x401 AMD_LOG_LEVEL_FILE=/tmp/vram_trace.log \
+  llama-server -hf "unsloth/Qwen3.6-35B-A3B-MTP-GGUF:UD-Q5_K_XL" ...
 ```
 
 The log at `/tmp/vram_trace.log` will contain every HIP API call with arguments,
@@ -93,14 +89,13 @@ grep -i 'malloc\|alloc\|free\|memcpy' /tmp/vram_trace.log
 
 ### Detailed: rocprofv3 memory allocation trace
 
-If rocprofv3 is available in the container (it ships with ROCm), this gives the
-most detailed allocation timeline:
+`rocprofv3` (ships with ROCm) gives the most detailed allocation timeline:
 
 ```bash
 rocprofv3 --memory-allocation-trace --output-format csv \
   -d /tmp/profile \
   -- llama-server \
-    -hf "unsloth/Qwen3.5-2B-GGUF:UD-Q5_K_XL" \
+    -hf "unsloth/Qwen3.6-35B-A3B-MTP-GGUF:UD-Q5_K_XL" \
     ...
 ```
 
@@ -174,8 +169,8 @@ LD_PRELOAD=./hip_trace_preload.so llama-server ...
 
 ### Comparing two models
 
-To diff VRAM allocation patterns between models (e.g., investigating why the
-0.8B uses 880 MiB more ROCm overhead than the 2B despite being smaller):
+To diff VRAM allocation patterns between two models, or between two settings
+of one model:
 
 1. Start model A, wait for it to be ready
 2. Dump `amdgpu_gem_info` and/or run the rocprofv3 trace

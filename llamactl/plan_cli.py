@@ -39,7 +39,7 @@ from llamactl.core.project import (
 DEFAULT_CTXS = (32768, 65536, 131072, 262144)
 # Measured margins for memory llama-fit-params does not project (GiB).
 MTP_MARGIN_GIB = 0.75     # server logged 661 MiB MTP context on Qwen3.6-35B-A3B-MTP
-MMPROJ_MARGIN_GIB = 1.10  # findings-2026-09-11 §5: mmproj cost 1.095 GiB on Qwen3.5-9B
+MMPROJ_MARGIN_GIB = 1.10  # a 9B model's projector measured 1.095 GiB (more than its file)
 
 
 def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:

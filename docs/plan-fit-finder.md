@@ -121,6 +121,3 @@ the new command on a small model before moving on.
   6829 MiB ROCm0 model buffer against a projection of 6226 MiB at
   `n_cpu_moe = 33`. Calibrate in phase 2 by comparing `plan` against `sweep` on
   the same settings.
-- Does `--fill` show ROCm VRAM growth with non-f16 KV on current builds? The
-  findings doc says it didn't reproduce on b10707. The fill step will show it
-  either way.
