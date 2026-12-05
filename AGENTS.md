@@ -1,39 +1,55 @@
 # Project Agent Rules
 
-This repository is worked on through OpenCode with a local llama.cpp server.
+## Purpose
 
-## Hardware & Environment Context
-- **GPU:** AMD RX 6700 XT (12 GB VRAM).
-- **Backends:** ROCm and Vulkan.
-- **Key Model:** Qwen3.5-9B GGUF.
-- **Runtime:** Podman/Docker for ROCm/Vulkan; native binaries for Vulkan.
+This repository is a **fit & speed finder** for llama.cpp on one machine: for a
+given model it finds settings that fit (leaving VRAM for other processes), the
+largest usable context, for MoE models the smallest `n_cpu_moe`, and how fast
+the result runs. It is **not** a launcher or dashboard; `run.py` is only a
+convenience to start a found config. Don't add launcher or UI features; new
+capability goes into `llamactl` CLI subcommands that project or measure.
+Plan and progress: `docs/plan-fit-finder.md`.
 
-## Key Parameters & Performance
-- **`--ctx-size`**: Single largest VRAM lever (pre-allocated KV cache). No effect on generation speed.
-- **`--cache-type-k / --cache-type-v`**: 
-  - *ROCm:* Use `f16`/`f16` for both to ensure flat VRAM and optimal speed. Anything else causes memory "creep" due to dequantization pool accumulation.
-  - *Vulkan:* `q8_0` is the optimal choice (fast, byte-aligned reads). `f16` is slower than `q8_0` here.
-- **`--batch-size`**: Increases prefill throughput; causes linear growth in peak VRAM (compute buffer).
-- **`--ubatch-size`**: Lower values (e.g., 128/256) help mitigate peak VRAM spikes during long prefills.
-- **`--flash-attn`**: Mandatory for context >4K to reduce memory scaling from $O(n^2)$ to $O(n)$.
-- **`--parallel`**: Number of concurrent request slots. Each slot doubles KV cache VRAM footprint.
-- **`-cram`**: CPU RAM prompt cache; speeds up repeated prefixes (e.g., system prompts) without GPU VRAM cost.
+## Hardware & Environment
+- **GPU:** AMD RX 6700 XT, 12 GB VRAM, `gfx1031`. Host: Ryzen 5 5600X, 32 GB RAM.
+- **Native llama.cpp (default):** AUR `llama-cpp-rocm-git` in `/usr/bin`
+  (`llama-server`, `llama-bench`, `llama-fit-params`), built for **gfx1031 only**.
+- **Containers (A/B only):** images built from the `llama.cpp-src` submodule or
+  any upstream ref, ROCm images target gfx1030 + `HSA_OVERRIDE_GFX_VERSION=10.3.0`.
+- **Models in use:** Qwen3.6-35B-A3B (MoE, hybrid attention, MTP variant), Qwen4-35B-A3B.
 
-## Critical Gotchas & Warnings
-- **ROCm Memory Pool:** On this hardware, non-`f16` KV types cause VRAM to grow as context fills because ROCm keeps dequantized copies in the HIP pool.
-- **Vulkan Flat Pre-commitment:** Vulkan pre-commits all allocations at startup; VRAM is flat regardless of context fill.
-- **CPU Load Spikes:** Sub-byte cache types (q4_x, q5_x) can cause CPU usage to spike (~600%) on this hardware as dequantization hits the CPU path via `-cram`.
-- **Warmup Risk:** Using `--no-warmup` defers compute buffer allocation. A large first request may OOM even if the server starts successfully.
-- **Prefill vs Generation:** Prefill is compute-bound (batchable); Generation is memory-bandwidth-bound (sequential).
+## Tools of this repo
+- `python -m llamactl machine`: VRAM now, VRAM holders, budget, tool builds.
+- `python -m llamactl plan MODEL`: instant projection via `llama-fit-params`.
+- `python -m llamactl sweep ctx|moe|fit MODEL`: real launches, measured VRAM/GTT/speed.
+- `python run.py --model MODEL`: start a config (native; `--container` for images).
+- Configs: `configs/llamactl.toml` (`reserve_gb`, defaults) and
+  `configs/models/<id>.toml` (keys are llama-server flags).
+
+## Key Parameters
+- **`ctx_size`**: largest VRAM lever after weights (KV cache is pre-allocated). No effect on generation speed by itself.
+- **`n_cpu_moe`**: keeps the expert weights of the first N layers in system RAM. The main lever for MoE models; higher N = less VRAM, lower speed.
+- **`cache_type_k` / `cache_type_v`**: `q8_0` halves KV memory vs `f16` on both ROCm and Vulkan; it is the default in the configs.
+- **`batch_size` / `ubatch_size`**: compute buffer grows with ubatch; 256 keeps prefill peaks in check.
+- **`flash_attn`**: keep `"on"`.
+- **`parallel`**: each slot adds a full KV cache.
+- **`cram`**: CPU RAM prompt cache; no VRAM cost.
+- **`spec_type = "draft-mtp"`**: MTP draft decoding, ~1.7x decode on MTP checkpoints; adds a draft context `llama-fit-params` can't project.
+- **`load_mode`**: replaces the removed `--no-mmap` (`load_mode = "none"`).
+
+## Critical Gotchas
+- **`--fit` is silently disabled** by any explicit `n_gpu_layers` other than `-1` and by any `n_cpu_moe`/tensor overrides; it only warns when it fails and never exits non-zero.
+- **`-ngl -1` means auto, not all**; `all` / `-2` / `999` means all layers.
+- **HSA override vs native build:** `HSA_OVERRIDE_GFX_VERSION=10.3.0` on the gfx1031-only native build aborts at warmup with "device kernel image is invalid". `llamactl.core.lifecycle.native_rocm_env` handles this.
+- **Spill is invisible in VRAM**: once allocations spill to GTT, VRAM plateaus while tok/s collapses. Look at GTT and at measured vs projected.
+- **Granted ≠ requested context**: the server can run a smaller context than asked; read `/props`.
+- **Library logs need `--verbosity 4`**: buffer sizes and layer offload lines are trace level.
+- **`--no-warmup`** defers the compute buffer; a large first request can OOM after a clean start.
 
 ## Developer Workflow
-- **Build ROCm:** `bash build.docker-rocm.sh`
-- **Build Vulkan:** `bash build.docker-vulkan.sh`
-- **Test Upstream:** Use `build.llama-ref.docker-rocm.sh` to test new llama.cpp refs without touching the pinned submodule.
-- **VRAM Analysis:** 
-  - Use `vram_calc.py` for capacity planning.
-  - Use `vram_inspect.py --delta` to see exact VRAM growth per request (crucial for ROCm).
-- **Stress Testing:** Use `stress_test.py` to verify configuration stability and find OOM boundaries.
+- Tests: `python -m pytest -q` (no GPU needed). Types: `pyright` (0 errors expected).
+- Native tools are the default for measuring; a container is for comparing another llama.cpp ref (`build.llama-ref.docker-rocm.sh --ref <tag>`) or Vulkan.
+- Commit one purpose per commit; each commit must pass tests and pyright on its own.
 
 ## Validation Rules
 - After making code changes, propose the exact command to validate them.
@@ -44,3 +60,4 @@ This repository is worked on through OpenCode with a local llama.cpp server.
 - Treat shell commands as sensitive.
 - Do not run destructive commands unless explicitly approved.
 - Never run `git commit`, `git push`, or delete files without approval.
+- Launching a model loads the GPU; check `llamactl machine` first and don't start servers while the user is measuring something else.
