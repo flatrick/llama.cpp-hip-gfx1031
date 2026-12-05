@@ -7,7 +7,7 @@ Backends:
   vulkan  Vulkan GPU
 
 Use --container to wrap in a Docker/Podman container instead of running natively.
-For native ROCm, HSA_OVERRIDE_GFX_VERSION=10.3.0 is set automatically.
+For native ROCm, HSA_OVERRIDE_GFX_VERSION=10.3.0 is set unless the build has native gfx1031 kernels.
 
 Settings are resolved in priority order:
   model defaults → preset → backend → CLI flags
@@ -345,6 +345,28 @@ def _resolve_local_binary(binary: str) -> str:
     return binary
 
 
+def _hip_build_has_target(binary: str, target: bytes) -> bool:
+    """True if the binary or its linked libggml-hip embeds code for `target`."""
+    candidates = [binary]
+    try:
+        out = subprocess.run(["ldd", binary], capture_output=True, text=True, timeout=10).stdout
+        candidates += [
+            line.split("=>")[1].split("(")[0].strip()
+            for line in out.splitlines()
+            if "ggml-hip" in line and "=>" in line
+        ]
+    except (OSError, subprocess.SubprocessError, IndexError):
+        pass
+    needle = b"amdgcn-amd-amdhsa--" + target
+    for path in candidates:
+        try:
+            if needle in Path(path).read_bytes():
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def run_native(
     cfg: dict[str, Any],
     settings: dict[str, Any],
@@ -359,8 +381,16 @@ def run_native(
         if not Path("/dev/kfd").exists():
             print("ERROR: /dev/kfd not present; ROCm GPU unavailable", file=sys.stderr)
             sys.exit(1)
-        # gfx1031 (RX 6700 XT) requires override to the stable gfx1030 path
-        os.environ.setdefault("HSA_OVERRIDE_GFX_VERSION", "10.3.0")
+        # gfx1031 (RX 6700 XT) needs the gfx1030 override only when the build
+        # lacks native gfx1031 code objects. Forcing it onto a gfx1031-only
+        # build (e.g. AUR llama-cpp-rocm-git, built with amdgpu-arch) makes
+        # every kernel launch fail with "device kernel image is invalid".
+        if "HSA_OVERRIDE_GFX_VERSION" not in os.environ:
+            if _hip_build_has_target(binary, b"gfx1031"):
+                print("Native gfx1031 kernels found; not setting HSA_OVERRIDE_GFX_VERSION",
+                      file=sys.stderr)
+            else:
+                os.environ["HSA_OVERRIDE_GFX_VERSION"] = "10.3.0"
     else:  # vulkan
         if not Path("/dev/dri").is_dir():
             print("ERROR: /dev/dri not present; Vulkan GPU unavailable", file=sys.stderr)

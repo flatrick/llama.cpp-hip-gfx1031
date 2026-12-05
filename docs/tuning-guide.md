@@ -931,7 +931,11 @@ Likely KV cache fragmentation (now handled automatically by llama.cpp):
 
 The model is running on CPU, not GPU:
 1. Check `--n-gpu-layers -1` is set
-2. Verify `HSA_OVERRIDE_GFX_VERSION=10.3.0` is set (for gfx1031 GPUs)
+2. Verify `HSA_OVERRIDE_GFX_VERSION=10.3.0` is set (for gfx1031 GPUs) — but
+   only for builds targeting `gfx1030` (the container). A native build with
+   `gfx1031` code objects (e.g. AUR `llama-cpp-rocm-git`) must run *without*
+   it, otherwise it aborts with `ROCm error: device kernel image is invalid`.
+   Check with `strings /usr/lib/libggml-hip.so.1 | grep -o 'amdgcn-amd-amdhsa--gfx[0-9a-z]*' | sort -u`.
 3. Check container has `--device /dev/kfd --device /dev/dri`
 4. Run `rocm-smi` to verify GPU is detected
 
