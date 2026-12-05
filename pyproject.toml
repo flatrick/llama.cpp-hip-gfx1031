@@ -1,4 +1,5 @@
 [tool.pytest.ini_options]
+addopts = "-p no:asyncio"  # globally installed plugin; no async tests here
 # Keep pytest out of the llama.cpp-src submodule (its scripts/ carry test
 # dirs with deps we don't install).
 testpaths = ["tests", "test_run.py"]
