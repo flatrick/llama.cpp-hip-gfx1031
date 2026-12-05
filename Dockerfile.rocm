@@ -2,7 +2,7 @@
 # Risk: a future ROCm update could break the build or runtime behaviour.
 # If that happens, pin to a specific tag (e.g. rocm/dev-ubuntu-24.04:7.2-complete)
 # and investigate before updating.
-FROM rocm/dev-ubuntu-24.04:latest
+FROM rocm/dev-ubuntu-26.04:latest
 
 # gfx1031 (RX 6700 XT): rocBLAS ships broken gfx1031 kernel binaries.
 # gfx1030 (RX 6800/6900 XT) kernels are ISA-identical and work correctly.
@@ -14,7 +14,7 @@ ENV HSA_OVERRIDE_GFX_VERSION=10.3.0
 ENV HIP_VISIBLE_DEVICES=0
 
 RUN apt-get update && apt-get install -y \
-    cmake ninja-build g++ hipblas-dev libcurl4-openssl-dev git \
+    cmake ninja-build g++ libhipblas-dev libcurl4-openssl-dev git \
     && rm -rf /var/lib/apt/lists/*
 
 # Source is cloned on the host by the launcher script and copied in here,
@@ -28,7 +28,6 @@ RUN cmake -S . -B build -G Ninja \
     -DAMDGPU_TARGETS="gfx1030" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_PREFIX_PATH=/opt/rocm \
-    -DLLAMA_CURL=ON \
     -DLLAMA_BUILD_BORINGSSL=ON \
     && cmake --build build --target llama-server -j$(nproc)
 

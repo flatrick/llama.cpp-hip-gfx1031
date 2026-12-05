@@ -108,6 +108,20 @@ simply because there's more to process.
 > "Usable" tokens = ctx-size minus tokens reserved for generation (max_tokens)
 > and any system prompt overhead.
 
+> **[2026-09-11] Re-measured on a newer build: this reversed.** Everything in this
+> section was measured on a container built from `llama.cpp-src` at **b8495**. On
+> lemonade's **b10707/b10711** ROCm build, q8_0 KV now uses *less* VRAM than f16,
+> not more, and the HIP dequantized-copy growth described below did not reproduce.
+> Measured on `Qwen3.5-9B-MTP-GGUF-UD-Q5_K_XL`, q8_0 KV, idle GPU:
+> `model_GiB(ctx) = 7.382 + 1.67 * (ctx / 65536)`, fitting 32k/64k/128k to within
+> 0.015 GiB, and 131072 ran at 65.95 tok/s without spilling. At 131072 f16 reached
+> 11.54 GB and spilled to 18.5 tok/s while q8_0 held 41-66 tok/s.
+>
+> The numbers below remain correct **for b8495-era builds**, so they still apply to
+> containers built from the pinned submodule. Re-verify after any rebuild.
+> Full data and method in
+> `../../lemonade-server-api-scripts/TUNING.md` (Findings 1, 5 and 6).
+
 **On this hardware (RX 6700 XT + Qwen3.5-9B):**
 - 65,536 with ROCm + non-f16 KV cache: VRAM can grow to ~11.50 GB at full context (headless only)
 - 65,536 with ROCm + f16/f16 KV cache: VRAM stays flat at ~8.13 GB (desktop-safe; `f16` for both K and V is the only sane ROCm choice on this machine — see below)
@@ -272,7 +286,16 @@ this is not optional -- you will OOM without it on a 12 GB card.
 ### --n-gpu-layers
 
 **What it does:** Controls how many of the model's transformer layers are offloaded
-to the GPU. Setting to `-1` means "all layers on GPU" (full offload).
+to the GPU.
+
+> **[2026-09-11] Correction.** `-1` means **auto**, not "all". Verified in the
+> pinned submodule and on upstream `master`: `common/arg.cpp` maps `auto` to `-1`
+> and `all` to `-2`, and `common/common.h` comments the field as
+> `-1 is auto, <= -2 is all`. Under `auto`, llama.cpp decides, and it can leave
+> layers on CPU under memory pressure, which this section calls impractical for
+> interactive use. Pass `999` or `all` to mean all layers. Note
+> `models/qwen3.6-35b-a3b.json` already uses `999` while `models/qwen3.5-9b.json`
+> uses `-1`, so the two disagree today.
 
 **How it affects VRAM:** Each layer on the GPU consumes VRAM for its weights. With
 a 9B model at Q4 quantization, each of the 32 layers is roughly 165 MB. Partial
@@ -930,7 +953,8 @@ Likely KV cache fragmentation (now handled automatically by llama.cpp):
 ### Generation is slow (~5 tok/s instead of ~25 tok/s)
 
 The model is running on CPU, not GPU:
-1. Check `--n-gpu-layers -1` is set
+1. Check `--n-gpu-layers` is `999` or `all` (`-1` means auto, which can leave
+   layers on CPU; see the `--n-gpu-layers` section)
 2. Verify `HSA_OVERRIDE_GFX_VERSION=10.3.0` is set (for gfx1031 GPUs) — but
    only for builds targeting `gfx1030` (the container). A native build with
    `gfx1031` code objects (e.g. AUR `llama-cpp-rocm-git`) must run *without*

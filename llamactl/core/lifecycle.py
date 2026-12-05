@@ -77,6 +77,46 @@ def _default_spawner(cmd: list[str], env_extra: dict[str, str], log_path: Path) 
     return proc.pid
 
 
+def hip_build_has_target(binary: str, target: str = "gfx1031") -> bool:
+    """True if the binary or the libggml-hip it links embeds code for `target`.
+
+    Mirrors run.py's _hip_build_has_target. A distro/AUR build compiled with
+    amdgpu-arch (e.g. llama-cpp-rocm-git) carries only gfx1031 code objects.
+    """
+    candidates = [binary]
+    try:
+        out = subprocess.run(["ldd", binary], capture_output=True, text=True, timeout=10).stdout
+        candidates += [
+            line.split("=>")[1].split("(")[0].strip()
+            for line in out.splitlines()
+            if "ggml-hip" in line and "=>" in line
+        ]
+    except (OSError, subprocess.SubprocessError, IndexError):
+        pass
+    needle = b"amdgcn-amd-amdhsa--" + target.encode()
+    for path in candidates:
+        try:
+            if needle in Path(path).read_bytes():
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def native_rocm_env(binary: str, has_gfx1031: Callable[[str], bool] = hip_build_has_target
+                    ) -> dict[str, str]:
+    """Extra env for a native ROCm launch on the gfx1031 card.
+
+    The gfx1030 override is only right for builds without gfx1031 code: forcing
+    it onto a gfx1031-only build makes the first kernel launch abort with
+    "ROCm error: device kernel image is invalid" (SIGABRT during warmup). An
+    override already in the caller's environment is left alone.
+    """
+    if "HSA_OVERRIDE_GFX_VERSION" in os.environ or has_gfx1031(binary):
+        return {}
+    return {"HSA_OVERRIDE_GFX_VERSION": "10.3.0"}
+
+
 def _is_pid_alive(pid: int) -> bool:
     """Read /proc/{pid}/cmdline; return True if 'llama-server' in content. Return False on OSError."""
     try:
@@ -212,10 +252,12 @@ def launch_native(
     binary: str,
     state_dir: Path,
     spawner: NativeSpawner = _default_spawner,
+    has_gfx1031: Callable[[str], bool] = hip_build_has_target,
 ) -> ServerInfo:
     """
     Builds cmd: [binary, *build_server_argv(model.hf, resolved_settings, "0.0.0.0", port)]
-    env_extra: {"HSA_OVERRIDE_GFX_VERSION": "10.3.0"} for ROCm only.
+    env_extra: ROCm only — native_rocm_env(): HSA_OVERRIDE_GFX_VERSION=10.3.0
+    unless the build has gfx1031 code or the override is already set.
     log_path: state_dir / "logs" / f"{started_at.replace(':', '-')}-{model.id}.log"
     Calls spawner(cmd, env_extra, log_path) → pid.
     Writes state_dir / "native-server.json" with keys:
@@ -230,7 +272,7 @@ def launch_native(
 
     env_extra: dict[str, str] = {}
     if backend == "rocm":
-        env_extra["HSA_OVERRIDE_GFX_VERSION"] = "10.3.0"
+        env_extra.update(native_rocm_env(binary, has_gfx1031))
 
     log_filename = f"{started_at.replace(':', '-')}-{model.id}.log"
     log_path = state_dir / "logs" / log_filename

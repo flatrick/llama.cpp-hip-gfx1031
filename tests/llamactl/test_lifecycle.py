@@ -251,7 +251,7 @@ def test_launch_container_returns_server_info(tmp_path):
 
 # ── launch_native ─────────────────────────────────────────────────────────────
 
-def test_launch_native_rocm_sets_hsa_env(tmp_path):
+def _native_rocm_env_extra(tmp_path, has_gfx1031: bool) -> dict:
     spawned: list[tuple] = []
     def fake_spawner(cmd, env_extra, log_path):
         spawned.append((cmd, env_extra, log_path))
@@ -266,10 +266,39 @@ def test_launch_native_rocm_sets_hsa_env(tmp_path):
         binary="/usr/bin/llama-server",
         state_dir=tmp_path,
         spawner=fake_spawner,
+        has_gfx1031=lambda b: has_gfx1031,
     )
+    return spawned[0][1]
 
-    _, env_extra, _ = spawned[0]
+
+def test_launch_native_rocm_sets_hsa_env(tmp_path, monkeypatch):
+    # build without gfx1031 code (e.g. this repo's gfx1030-only build) → override
+    monkeypatch.delenv("HSA_OVERRIDE_GFX_VERSION", raising=False)
+    env_extra = _native_rocm_env_extra(tmp_path, has_gfx1031=False)
     assert env_extra.get("HSA_OVERRIDE_GFX_VERSION") == "10.3.0"
+
+
+def test_launch_native_rocm_gfx1031_build_skips_override(tmp_path, monkeypatch):
+    # forcing gfx1030 onto a gfx1031-only build aborts with
+    # "device kernel image is invalid" at warmup
+    monkeypatch.delenv("HSA_OVERRIDE_GFX_VERSION", raising=False)
+    env_extra = _native_rocm_env_extra(tmp_path, has_gfx1031=True)
+    assert "HSA_OVERRIDE_GFX_VERSION" not in env_extra
+
+
+def test_launch_native_rocm_respects_existing_override(tmp_path, monkeypatch):
+    monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "10.3.1")
+    env_extra = _native_rocm_env_extra(tmp_path, has_gfx1031=False)
+    assert "HSA_OVERRIDE_GFX_VERSION" not in env_extra  # caller's value passes through
+
+
+def test_hip_build_has_target_scans_binary(tmp_path):
+    from llamactl.core.lifecycle import hip_build_has_target
+    fake = tmp_path / "llama-server"
+    fake.write_bytes(b"\x00junk amdgcn-amd-amdhsa--gfx1031 more\x00")
+    assert hip_build_has_target(str(fake), "gfx1031")
+    assert not hip_build_has_target(str(fake), "gfx1030")
+    assert not hip_build_has_target(str(tmp_path / "missing"), "gfx1031")
 
 
 def test_launch_native_vulkan_does_not_set_hsa_env(tmp_path):

@@ -1,0 +1,114 @@
+# Plan: turn this repo into a fit & speed finder
+
+Date: 2026-12-06. Status: proposed.
+
+## Purpose
+
+For a given model on *this* machine, answer quickly and with evidence:
+
+1. **Which settings fit**, leaving a chosen amount of VRAM for other processes
+   (desktop, browser, a second model).
+2. **The largest usable context** for those settings, without silent clamping or
+   spilling into system RAM.
+3. **For MoE models, the smallest `n_cpu_moe`** (the most experts kept in VRAM)
+   that still fits the desired context plus the reserve.
+4. **How fast it runs** at those settings, for prefill and generation, at
+   realistic context fill.
+
+This repo is **not** the way to run llama.cpp day to day. `run.py` stays as a
+convenience launcher that reads the same model configs the finder writes.
+
+## Decisions (2026-12-06)
+
+| Topic | Decision |
+|---|---|
+| Launcher | Keep `run.py`, but it reads `configs/models/*.toml` through llamactl core. `models/*.json`, `llamactl migrate` and the JSON tests go away. |
+| TUI | Drop `llamactl/ui` and its tests; CLI only. |
+| Runtime | Native `llama-server` / `llama-bench` / `llama-fit-params` are the default. Docker builds stay only for A/B tests of another llama.cpp ref or of Vulkan. |
+| Cleanup | Remove `vram_calc.py`, `vram_inspect.py`, `stress_test.py`, `stress_harness/`, `core/oomtest.py`, `docs/superpowers/`, `docs/stress-test-results.md`, stale model TOMLs, and the tracked `*.pyc`. Rewrite README, AGENTS.md and the tuning guide around the finder. |
+
+## Key enablers found upstream
+
+- **`llama-fit-params`** prints llama.cpp's own projection of device memory,
+  split into model, context and compute, for any `-c`, `-ncmoe`, `-ctk`/`-ctv`
+  and `-fa`, in about 0.3 s, without loading weights. Measured on
+  Qwen3.6-35B-A3B-MTP at 64k with q8_0 KV: `-ncmoe 33` projects 7480 MiB and
+  `-ncmoe 20` projects 14786 MiB. This replaces the hand-written GGUF arithmetic
+  in `core/estimate.py`, which ignores `n_cpu_moe` and was once off by 12x.
+- **`llama-bench`** measures prefill and generation speed at a given context
+  fill (`-d`), with `-ncmoe`, KV types and `-fa`, and runs several values in one
+  invocation.
+- A **real `llama-server` launch** remains the ground truth for fit. It reveals
+  what the server grants (`/props`), the per-device buffers (`--verbosity 4`),
+  and spill (GTT in fdinfo). `llamactl sweep` already does this.
+
+## Target CLI
+
+```
+llamactl machine                    # GPU total/used/free, other VRAM users, reserve,
+                                    # native build + gfx targets, A/B images
+llamactl plan  MODEL [--ctx N]      # instant, via llama-fit-params; no server launch
+               [--reserve GiB]      #   dense: largest ctx per KV type
+               [--cache q8_0 ...]   #   MoE:   smallest n_cpu_moe for --ctx, table of
+                                    #          n_cpu_moe → projected VRAM
+llamactl sweep ctx|moe|fit MODEL    # measured verification (exists); adds --fill PCT
+                                    #   to fill the context and re-read VRAM/GTT/speed
+llamactl bench MODEL [--depths ...] # llama-bench at the model's settings: pp/tg tok/s
+               [--set k=v ...]      #   at each depth
+llamactl find  MODEL --ctx N        # the one-shot workflow: plan → verify the best
+               [--reserve GiB]      #   candidate (and its neighbour) by launch → bench
+               [--write]            #   → recommended TOML block; --write saves it into
+                                    #   configs/models/MODEL.toml
+llamactl build REF [--backend ...]  # A/B: build an upstream ref as a container image
+llamactl images                     # list A/B images
+```
+
+Every measuring command writes `results/<model>/<timestamp>-<kind>.json` with the
+evidence from lemonade's checklist: binary and build, gfx target, kernel and ROCm
+versions, VRAM in use before the run, the full argv, granted ctx, and the results.
+
+## Budget model
+
+Replace the fixed `vram_budget_gb = 11.0` with:
+
+- `reserve_gb` (default 1.5): VRAM to leave for other processes.
+- The budget for a model is `total_vram - reserve_gb - other_users_now`, where
+  "other users now" is read live from sysfs and fdinfo. A busy desktop is
+  therefore accounted for, not guessed.
+- `plan` uses llama-fit-params' `--fit-target` with the same margin, so the
+  projection and the measurement agree on what "fits" means.
+
+## Phases
+
+0. **Checkpoint.** Commit the current working tree (llama.cpp sync, sweeps, native
+   gfx1031 fix, your config edits) on a new branch, so the cleanup diff is
+   reviewable on its own. *(Needs your OK to commit.)*
+1. **Cleanup and run.py on TOML.** Removals as decided. `run.py` loads
+   `configs/models/<id>.toml` via `core.config` and builds argv via `core.mapper`.
+   Its CLI (model, backend, preset, overrides, native/container, dry-run) stays.
+   Default mode becomes native. Drop textual from dependencies.
+2. **`machine` and `plan`.** `core/project.py` wraps `llama-fit-params` and parses
+   the memory breakdown. Search `n_cpu_moe` (monotonic, so bisect) and ctx
+   (bisect on 4k steps). Reserve-based budget. `core/estimate.py` shrinks to the
+   GGUF metadata reader (expert count, layer count, trained ctx) that `plan` needs.
+3. **`bench`, `sweep --fill` and the results store.** `core/bench.py` maps model
+   settings to llama-bench flags and parses its JSON output (`-o json`). `--fill`
+   sends a prompt to X% of ctx and re-reads VRAM, GTT and tok/s.
+4. **`find`, `--write` and the build CLI.** `find` orchestrates plan → sweep →
+   bench. `--write` uses `core/config_edit.py` (tomlkit, keeps comments). Expose
+   `core/builds.py` as `build` and `images`.
+5. **Docs.** README, AGENTS.md and the tuning guide rewritten for the finder. The
+   OpenSpec `llamactl` spec is replaced to describe the CLI. Memory updated.
+
+Validate each phase with `python -m pytest -q` and `pyright`, plus one real run of
+the new command on a small model before moving on.
+
+## Open questions
+
+- Does llama-fit-params count the MTP draft head? The crashed sweep measured
+  6829 MiB ROCm0 model buffer against a projection of 6226 MiB at
+  `n_cpu_moe = 33`. Calibrate in phase 2 by comparing `plan` against `sweep` on
+  the same settings.
+- Does `--fill` show ROCm VRAM growth with non-f16 KV on current builds? The
+  findings doc says it didn't reproduce on b10707. The fill step will show it
+  either way.

@@ -291,6 +291,46 @@ context: take a baseline snapshot, send a large-context request, press Enter,
 and the delta table shows exactly which memory categories (VRAM, GTT, CPU,
 shared) changed and by how much.
 
+### `llamactl sweep` — measured fit and speed
+
+`vram_calc.py` and llamactl's estimate *predict* VRAM; `llamactl sweep`
+*measures* it. Each arm launches llama-server (container or native, same path as
+the dashboard), waits for load, records the server's own VRAM and GTT, the
+context the server actually granted, and one request's prefill/decode tok/s
+(plus MTP draft acceptance), then stops it. Equivalent of
+`lemonade-server-api-scripts`' `sweep_ctx.py` / `sweep_moe.py`.
+
+```bash
+# VRAM vs context: fits VRAM = base + rate·ctx/64k on the two smallest
+# contexts, flags points that stop tracking it, prints the largest ctx in budget
+python -m llamactl sweep ctx qwen3.5-9b --values 16384 32768 65536 131072
+
+# MoE: smallest n_cpu_moe that fits (high → low, stops at first over-budget arm)
+python -m llamactl sweep moe qwen3.6-35b-a3b-mtp --ctx-size 65536 --values 36 33 30 27 24
+
+# Let upstream --fit size ctx / layers / MoE split, and report what it chose
+python -m llamactl sweep fit qwen3.6-35b-a3b-mtp --fit-target 1536 --fit-ctx 32768
+```
+
+Common flags: `--backend`, `--mode`, `--preset`, `--set key=value` (any setting,
+for every arm), `--budget GiB` (default `vram_budget_gb`), `--no-generate`,
+`--prompt-tokens N`, `--json out.json`.
+
+Verdicts: `ok`, `tight` (whole-GPU free < `--min-free`), `over` (server VRAM >
+budget), `spill?` (GTT grew > 0.25 GiB over the sweep's lowest reading — VRAM
+plateaus when this happens, so VRAM alone can't show it), `clamped` (granted ctx
+≠ requested; excluded from the line), `fit-failed` (llama.cpp's `--fit` only
+*warns* on failure), `fail` (didn't load; log tail shown).
+
+Notes:
+- It refuses to start if anything already answers on the configured port.
+- Arms run with `--verbosity 4`: llama.cpp prints buffer sizes, "offloaded N/M
+  layers" and fit's decisions only at trace level, and the sweep parses them.
+- `est` is llamactl's GGUF estimate; it ignores `n_cpu_moe`, so for MoE models
+  only the measured column is meaningful.
+- Any explicit `n_gpu_layers` other than `-1`, and any `n_cpu_moe`, turns
+  `--fit` off; `sweep fit` drops those keys for its arm.
+
 ### `vram_calc.py`
 
 Interactive VRAM calculator for llama.cpp inference. It can:

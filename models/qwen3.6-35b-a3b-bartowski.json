@@ -1,11 +1,11 @@
 {
-  "name": "Qwen3-35B-A3B Q5_K_M (bartowski)",
+  "name": "Qwen3.6-35B-A3B Q5_K_M (bartowski)",
   "hf": "bartowski/Qwen_Qwen3.6-35B-A3B-GGUF:Q5_K_M",
   "defaults": {
     "ctx_size": 262144,
     "batch_size": 1024,
     "ubatch_size": 256,
-    "n_gpu_layers": 999,
+    "n_gpu_layers": -1,
     "n_cpu_moe": 20,
     "parallel": 1,
     "flash_attn": true,
@@ -24,7 +24,7 @@
     "rocm": {
       "cache_k": "q8_0",
       "cache_v": "q8_0",
-      "no_mmap": true
+      "load_mode": "none"
     },
     "vulkan": {
       "cache_k": "q8_0",

@@ -1,0 +1,311 @@
+"""Tests for llamactl.core.sweep — no GPU, no server: a scripted fake SweepEnv."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from llamactl.core import sweep as sw
+from llamactl.core.lifecycle import ServerInfo, ServerState
+from llamactl.core.monitor import VramSnapshot
+from llamactl.sweep_cli import _parse_set
+
+GIB = sw.GIB_KIB
+
+LOAD_LOG = """\
+load_tensors: offloading 40 repeating layers to GPU
+load_tensors: offloaded 41/41 layers to GPU
+load_tensors:   CPU_Mapped model buffer size =  1500.25 MiB
+load_tensors:        ROCm0 model buffer size =  6000.50 MiB
+llama_kv_cache:      ROCm0 KV buffer size =  1024.00 MiB
+sched_reserve:      ROCm0 compute buffer size =   300.00 MiB
+sched_reserve:  ROCm_Host compute buffer size =    20.00 MiB
+"""
+
+
+# ── parse_load_log ────────────────────────────────────────────────────────────
+
+def test_parse_load_log_buffers_and_layers() -> None:
+    f = sw.parse_load_log(LOAD_LOG)
+    assert f.offloaded == (41, 41)
+    assert f.model_mib == {"CPU_Mapped": 1500.25, "ROCm0": 6000.5}
+    assert f.kv_mib == {"ROCm0": 1024.0}
+    assert f.compute_mib == {"ROCm0": 300.0, "ROCm_Host": 20.0}
+    assert f.cpu_model_mib() == pytest.approx(1500.25)
+    assert f.fit_failure is None
+
+
+def test_parse_load_log_tolerates_prefixes_and_fit_warning() -> None:
+    text = ("0.01.234.567 I load_tensors:        ROCm0 model buffer size =  10.00 MiB\n"
+            "W common_fit_params: failed to fit params to free device memory: "
+            "n_gpu_layers already set by user to 999, abort\n")
+    f = sw.parse_load_log(text)
+    assert f.model_mib == {"ROCm0": 10.0}
+    assert f.fit_failure == "n_gpu_layers already set by user to 999, abort"
+
+
+def test_parse_load_log_real_fit_warning_line() -> None:
+    # verbatim from state/logs (qwen3.6-35b-a3b-mtp, n_gpu_layers = 999)
+    line = ("4.09.155.238 W common_fit_params: failed to fit params to free device memory: "
+            "n_gpu_layers already set by user to 999, abort\n")
+    assert sw.parse_load_log(line).fit_failure == "n_gpu_layers already set by user to 999, abort"
+
+
+def test_parse_load_log_fit_ctx_reduction() -> None:
+    text = ("I common_fit_params_impl: context size reduced from 262144 to 98304 -> need "
+            "3000 MiB less memory in total\n")
+    assert sw.parse_load_log(text).fit_ctx_reduced == (262144, 98304)
+
+
+def test_run_arm_enables_load_log_verbosity_unless_set() -> None:
+    fake = FakeEnv(lambda s: {"vram": 6.0, "granted": 4096})
+    sw.run_arms(fake.env(), {"ctx_size": 4096}, [sw.Arm("a")], 8080, _opts())
+    assert fake.launched[0]["verbosity"] == sw.LOAD_LOG_VERBOSITY
+    fake2 = FakeEnv(lambda s: {"vram": 6.0, "granted": 4096})
+    sw.run_arms(fake2.env(), {"ctx_size": 4096, "verbosity": 2}, [sw.Arm("a")], 8080, _opts())
+    assert fake2.launched[0]["verbosity"] == 2
+
+
+def test_parse_load_log_partial_offload() -> None:
+    f = sw.parse_load_log("load_tensors: offloaded 20/41 layers to GPU\n")
+    assert f.offloaded == (20, 41)
+
+
+# ── line fit ──────────────────────────────────────────────────────────────────
+
+def test_fit_line_uses_two_smallest_points() -> None:
+    # 16k/32k track the line; 128k plateaued (spill) and must not bend it
+    line = sw.fit_line([(131072, 7.0), (16384, 6.5), (32768, 7.0)])
+    assert line is not None
+    assert line.rate_gib_per_64k == pytest.approx(2.0)
+    assert line.base_gib == pytest.approx(6.0)
+    assert line.predict(131072) == pytest.approx(10.0)
+
+
+def test_fit_line_needs_two_distinct_contexts() -> None:
+    assert sw.fit_line([(16384, 6.0)]) is None
+    assert sw.fit_line([(16384, 6.0), (16384, 6.1)]) is None
+
+
+def test_max_ctx_rounds_down_and_handles_flat_rate() -> None:
+    line = sw.LineFit(base_gib=6.0, rate_gib_per_64k=2.0)
+    assert line.max_ctx(10.0) == 131072
+    assert sw.LineFit(6.0, 0.0).max_ctx(10.0) is None
+
+
+def test_max_ctx_exact_value() -> None:
+    line = sw.LineFit(base_gib=6.0, rate_gib_per_64k=2.0)
+    # (9.9 - 6.0) / 2.0 * 65536 = 127795 → rounded down to 4k = 126976
+    assert line.max_ctx(9.9) == 126976
+
+
+# ── arms ──────────────────────────────────────────────────────────────────────
+
+def test_moe_arms_high_to_low_with_floor() -> None:
+    arms = sw.moe_arms([24, 33, 30], ctx_size=65536, floor=True)
+    assert [a.label for a in arms] == ["cpu-moe", "33", "30", "24"]
+    assert arms[0].overrides == {"ctx_size": 65536, "cpu_moe": True}
+    assert "n_cpu_moe" in arms[0].drop
+    assert arms[1].overrides == {"ctx_size": 65536, "n_cpu_moe": 33}
+
+
+def test_fit_arm_drops_everything_that_disables_fit() -> None:
+    base = {"ctx_size": 262144, "n_gpu_layers": 999, "n_cpu_moe": 33, "temp": 0.7}
+    settings = sw.apply_arm(base, sw.fit_arm(2048, 65536))
+    assert settings == {"temp": 0.7, "fit": "on", "fit_target": 2048, "fit_ctx": 65536}
+
+
+# ── fake environment ──────────────────────────────────────────────────────────
+
+class FakeEnv:
+    """Per-launch behaviour keyed by the settings each arm produces."""
+
+    def __init__(self, behave: Any, port_busy: bool = False) -> None:
+        self.behave = behave        # settings -> dict(...)
+        self.port_busy = port_busy
+        self.now = 0.0
+        self.launched: list[dict[str, Any]] = []
+        self.stopped = 0
+        self.current: dict[str, Any] = {}
+        self.preflight_done = False
+
+    def env(self) -> sw.SweepEnv:
+        return sw.SweepEnv(
+            launch=self.launch, stop=self.stop, alive=self.alive, health=self.health,
+            logs=lambda info: self.current.get("log", LOAD_LOG),
+            vram=self.vram, gpu_mem=lambda: sw.GpuMem(9.0, 12.0, 0.1),
+            http=self.http, sleep=self.sleep, clock=lambda: self.now,
+        )
+
+    def launch(self, settings: dict[str, Any]) -> ServerInfo:
+        self.launched.append(settings)
+        self.current = self.behave(settings)
+        self.current.setdefault("ready_after", 2)
+        return ServerInfo("m", "rocm", "sweep", "native", "0.0.0.0", 8080, "", pid=1)
+
+    def stop(self, info: ServerInfo) -> None:
+        self.stopped += 1
+
+    def alive(self, info: ServerInfo) -> bool:
+        return not self.current.get("dies", False)
+
+    def health(self, port: int) -> ServerState:
+        if not self.preflight_done:  # first call is the pre-flight probe
+            self.preflight_done = True
+            return ServerState.READY if self.port_busy else ServerState.STARTING
+        if self.current.get("never_ready") or self.current.get("dies"):
+            return ServerState.STARTING
+        self.current["ready_after"] -= 1
+        return ServerState.READY if self.current["ready_after"] <= 0 else ServerState.LOADING
+
+    def sleep(self, s: float) -> None:
+        self.now += s
+
+    def vram(self, info: ServerInfo) -> VramSnapshot:
+        v = int(self.current["vram"] * GIB)
+        g = int(self.current.get("gtt", 0.1) * GIB)
+        return VramSnapshot(v + g, {"drm-memory-vram": v, "drm-memory-gtt": g}, {})
+
+    def http(self, url: str, payload: Any, timeout: float) -> Any:
+        if url.endswith("/props"):
+            return {"default_generation_settings": {"n_ctx": self.current["granted"]}}
+        return {"timings": {"prompt_n": 2100, "prompt_per_second": 900.0,
+                            "predicted_per_second": self.current.get("tps", 40.0),
+                            "draft_n": 10, "draft_n_accepted": 9}}
+
+
+def _opts(**kw: Any) -> sw.SweepOptions:
+    return sw.SweepOptions(budget_gib=10.0, min_free_gib=1.0, load_timeout_s=30, **kw)
+
+
+def test_ctx_sweep_measures_and_flags_clamp_and_spill() -> None:
+    def behave(s: dict[str, Any]) -> dict[str, Any]:
+        ctx = s["ctx_size"]
+        if ctx == 131072:  # VRAM plateaued, spilled to GTT
+            return {"vram": 7.6, "gtt": 1.5, "granted": ctx, "tps": 18.0}
+        if ctx == 262144:  # server gave less than asked
+            return {"vram": 7.6, "granted": 131072}
+        return {"vram": 6.0 + 2.0 * ctx / 65536, "granted": ctx}
+
+    fake = FakeEnv(behave)
+    results = sw.run_arms(fake.env(), {"temp": 0.7}, sw.ctx_arms([65536, 16384, 131072, 262144]),
+                          8080, _opts())
+    assert [r.label for r in results] == ["16384", "65536", "131072", "262144"]
+    assert [r.verdict for r in results] == ["ok", "ok", "spill?", "clamped"]
+    assert fake.stopped == 4  # every arm stopped
+    r0 = results[0]
+    assert r0.vram_gib == pytest.approx(6.5)
+    assert r0.gen_tps == 40.0 and r0.prompt_tps == 900.0 and r0.draft == "9/10"
+    assert r0.load_s is not None and r0.gpu_free_gib == pytest.approx(3.0)
+    # the clamped arm is excluded from the line; the spilled one is kept to show the shortfall
+    pts = sw.line_points(results)
+    assert [c for c, _ in pts] == [16384, 65536, 131072]
+    line = sw.fit_line(pts)
+    assert line is not None and line.predict(131072) - 7.6 > sw.LINE_TOLERANCE_GIB
+
+
+def test_server_dying_during_load_is_a_fail_with_log_tail() -> None:
+    fake = FakeEnv(lambda s: {"dies": True, "log": LOAD_LOG + "ggml_cuda: out of memory\n"})
+    [r] = sw.run_arms(fake.env(), {}, sw.ctx_arms([65536]), 8080, _opts())
+    assert r.verdict == "fail" and not r.ok
+    assert r.error is not None and "out of memory" in r.error
+    assert fake.stopped == 1
+
+
+def test_load_timeout_is_a_fail_and_still_stops() -> None:
+    fake = FakeEnv(lambda s: {"never_ready": True})
+    [r] = sw.run_arms(fake.env(), {}, sw.ctx_arms([65536]), 8080, _opts())
+    assert r.verdict == "fail" and r.error is not None and "not ready" in r.error
+    assert fake.stopped == 1
+
+
+def test_launch_exception_is_a_fail_without_stop() -> None:
+    def boom(settings: dict[str, Any]) -> ServerInfo:
+        raise RuntimeError("Container launch failed (exit 125)")
+    fake = FakeEnv(lambda s: {})
+    env = fake.env()
+    env.launch = boom
+    [r] = sw.run_arms(env, {}, sw.ctx_arms([65536]), 8080, _opts())
+    assert r.verdict == "fail" and r.error is not None and "exit 125" in r.error
+    assert fake.stopped == 0
+
+
+def test_preflight_refuses_busy_port() -> None:
+    fake = FakeEnv(lambda s: {}, port_busy=True)
+    with pytest.raises(sw.SweepError, match="already answers"):
+        sw.run_arms(fake.env(), {}, sw.ctx_arms([65536]), 8080, _opts())
+    assert fake.launched == []
+
+
+def test_over_budget_and_tight_verdicts() -> None:
+    opts = _opts()
+    over = sw.ArmResult("x", {}, ok=True, vram_gib=10.5, gtt_gib=0.1, gpu_free_gib=1.5)
+    tight = sw.ArmResult("y", {}, ok=True, vram_gib=9.0, gtt_gib=0.1, gpu_free_gib=0.5)
+    assert sw.classify(over, opts, 0.1) == "over"
+    assert sw.classify(tight, opts, 0.1) == "tight"
+
+
+def test_moe_sweep_stops_at_first_over_budget_and_picks_smallest_ok() -> None:
+    vram = {33: 8.0, 30: 9.0, 27: 9.8, 24: 10.6, 20: 11.5}
+    fake = FakeEnv(lambda s: {"vram": vram[s["n_cpu_moe"]], "granted": s["ctx_size"]})
+    results = sw.run_arms(fake.env(), {"ctx_size": 65536, "n_cpu_moe": 33},
+                          sw.moe_arms(list(vram), 65536, floor=False), 8080, _opts(),
+                          stop_when=sw.moe_should_stop)
+    assert [r.label for r in results] == ["33", "30", "27", "24"]  # 20 never launched
+    assert results[-1].verdict == "over"
+    best = sw.best_moe(results)
+    assert best is not None and best.label == "27"
+
+
+def test_fit_probe_reports_fit_failure_verdict() -> None:
+    log = LOAD_LOG + "failed to fit params to free device memory: was unable to fit, abort\n"
+    fake = FakeEnv(lambda s: {"vram": 9.0, "granted": 32768, "log": log})
+    [r] = sw.run_arms(fake.env(), {"ctx_size": 262144, "n_gpu_layers": 999},
+                      [sw.fit_arm(1024, 4096)], 8080, _opts())
+    assert "ctx_size" not in fake.launched[0] and "n_gpu_layers" not in fake.launched[0]
+    assert r.requested_ctx is None and r.granted_ctx == 32768
+    assert r.verdict == "fit-failed"
+
+
+def test_results_to_json_roundtrips() -> None:
+    r = sw.ArmResult("16384", {"ctx_size": 16384}, ok=True, requested_ctx=16384,
+                     granted_ctx=8192, verdict="clamped")
+    data = json.loads(sw.results_to_json([r], {"model": "m"}))
+    assert data["model"] == "m"
+    assert data["arms"][0]["clamped"] is True
+    assert data["arms"][0]["facts"]["model_mib"] == {}
+
+
+# ── sysfs + CLI helpers ───────────────────────────────────────────────────────
+
+def test_read_gpu_mem_picks_largest_card(tmp_path: Path) -> None:
+    for name, total, used in (("card0", 512 * 2**20, 100 * 2**20), ("card1", 12 * 2**30, 3 * 2**30)):
+        d = tmp_path / name / "device"
+        d.mkdir(parents=True)
+        (d / "mem_info_vram_total").write_text(str(total))
+        (d / "mem_info_vram_used").write_text(str(used))
+        (d / "mem_info_gtt_used").write_text(str(2**29))
+    mem = sw.read_gpu_mem(str(tmp_path))
+    assert mem is not None
+    assert mem.vram_total_gib == pytest.approx(12.0)
+    assert mem.vram_free_gib == pytest.approx(9.0)
+    assert mem.gtt_used_gib == pytest.approx(0.5)
+
+
+def test_read_gpu_mem_none_without_amdgpu(tmp_path: Path) -> None:
+    assert sw.read_gpu_mem(str(tmp_path)) is None
+
+
+def test_parse_set_types() -> None:
+    assert _parse_set(["cache_type_k=q8_0", "ubatch_size=128", "jinja=true", "temp=0.6"]) == {
+        "cache_type_k": "q8_0", "ubatch_size": 128, "jinja": True, "temp": 0.6,
+    }
+
+
+def test_filler_prompt_length_scales() -> None:
+    assert sw.filler_prompt(0) == ""
+    short, long = sw.filler_prompt(500), sw.filler_prompt(4000)
+    assert 300 < len(short.split()) * 1.3 < 700
+    assert len(long) > 6 * len(short)

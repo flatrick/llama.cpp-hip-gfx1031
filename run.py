@@ -166,7 +166,6 @@ def build_server_args(hf: str, settings: dict[str, Any], port: int, host: str) -
     args = [
         "-hf", hf,
         "--ctx-size", str(settings["ctx_size"]),
-        "--n-gpu-layers", str(settings.get("n_gpu_layers", -1)),
         "--batch-size", str(settings.get("batch_size", 1024)),
         "--ubatch-size", str(settings.get("ubatch_size", 256)),
         "--parallel", str(settings.get("parallel", 1)),
@@ -181,10 +180,17 @@ def build_server_args(hf: str, settings: dict[str, Any], port: int, host: str) -
         "--host", host,
         "--port", str(port),
     ]
+    # Only pass -ngl when the config sets it: any explicit value disables
+    # llama.cpp's automatic memory fitting (--fit, on by default).
+    n_gpu_layers = settings.get("n_gpu_layers")
+    if n_gpu_layers is not None:
+        args += ["--n-gpu-layers", str(n_gpu_layers)]
     if settings.get("flash_attn", True):
         args += ["--flash-attn", "on"]
-    if settings.get("no_mmap", False):
-        args.append("--no-mmap")
+    # --no-mmap was removed upstream; configs use load_mode = "none" instead.
+    load_mode = settings.get("load_mode")
+    if load_mode is not None:
+        args += ["--load-mode", str(load_mode)]
     if settings.get("no_warmup", False):
         args.append("--no-warmup")
     if settings.get("no_mmproj", False):
@@ -199,6 +205,12 @@ def build_server_args(hf: str, settings: dict[str, Any], port: int, host: str) -
     model_draft = settings.get("model_draft")
     if model_draft is not None:
         args += ["--model-draft", str(model_draft)]
+    spec_type = settings.get("spec_type")
+    if spec_type is not None:
+        args += ["--spec-type", str(spec_type)]
+    spec_draft_n_max = settings.get("spec_draft_n_max")
+    if spec_draft_n_max is not None:
+        args += ["--spec-draft-n-max", str(spec_draft_n_max)]
     reasoning = settings.get("reasoning")
     if reasoning is not None:
         args += ["--reasoning", str(reasoning)]

@@ -29,6 +29,15 @@ from run import (
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+# Frozen model configs, so tests don't break when models/ is pruned.
+FIXTURE_MODELS_DIR = SCRIPT_DIR / "tests" / "fixtures" / "run_models"
+
+
+@pytest.fixture(autouse=True)
+def _fixture_models_dir(monkeypatch: pytest.MonkeyPatch) -> None:
+    import run
+    monkeypatch.setattr(run, "MODELS_DIR", FIXTURE_MODELS_DIR)
+
 class TestModelConfigLoading:
     """Test model config loading functionality."""
 
@@ -38,7 +47,7 @@ class TestModelConfigLoading:
         assert cfg["hf"] == "unsloth/Qwen3.5-9B-GGUF:UD-Q5_K_XL"
 
     def test_load_model_by_path(self):
-        cfg = load_model_config("models/qwen3.5-9b.json")
+        cfg = load_model_config(str(FIXTURE_MODELS_DIR / "qwen3.5-9b.json"))
         assert cfg["name"] == "Qwen3.5-9B UD-Q5_K_XL"
 
     def test_load_model_defaults(self):
@@ -306,6 +315,42 @@ class TestServerArguments:
         assert "--repeat-penalty" in args
         idx = args.index("--repeat-penalty")
         assert args[idx + 1] == "1.0"
+
+    # ── upstream llama.cpp drift ────────────────────────────────────────────
+
+    def test_no_mmap_flag_never_emitted(self):
+        # --no-mmap was removed upstream; a stale key must not resurrect it
+        args = build_server_args("org/m:Q5", {"ctx_size": 4096, "no_mmap": True}, 8080, "h")
+        assert "--no-mmap" not in args
+
+    def test_load_mode_flag(self):
+        args = build_server_args("org/m:Q5", {"ctx_size": 4096, "load_mode": "none"}, 8080, "h")
+        idx = args.index("--load-mode")
+        assert args[idx + 1] == "none"
+
+    def test_load_mode_absent_by_default(self):
+        args = build_server_args("org/m:Q5", {"ctx_size": 4096}, 8080, "h")
+        assert "--load-mode" not in args
+
+    def test_spec_type_and_draft_n_max(self):
+        settings = {"ctx_size": 4096, "spec_type": "draft-mtp", "spec_draft_n_max": 2}
+        args = build_server_args("org/m:Q5", settings, 8080, "h")
+        assert args[args.index("--spec-type") + 1] == "draft-mtp"
+        assert args[args.index("--spec-draft-n-max") + 1] == "2"
+
+    def test_spec_flags_absent_by_default(self):
+        args = build_server_args("org/m:Q5", {"ctx_size": 4096}, 8080, "h")
+        assert "--spec-type" not in args
+        assert "--spec-draft-n-max" not in args
+
+    def test_n_gpu_layers_omitted_when_unset(self):
+        # an explicit -ngl disables llama.cpp's automatic --fit
+        args = build_server_args("org/m:Q5", {"ctx_size": 4096}, 8080, "h")
+        assert "--n-gpu-layers" not in args
+
+    def test_n_gpu_layers_emitted_when_set(self):
+        args = build_server_args("org/m:Q5", {"ctx_size": 4096, "n_gpu_layers": 999}, 8080, "h")
+        assert args[args.index("--n-gpu-layers") + 1] == "999"
 
 
 class TestListInfo:

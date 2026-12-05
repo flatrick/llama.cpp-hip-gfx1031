@@ -1,8 +1,8 @@
 {
-  "name": "Ministral 3 8B Instruct 2512 UD-Q4_K_XL",
-  "hf": "unsloth/Ministral-3-8B-Instruct-2512-GGUF:UD-Q4_K_XL",
+  "name": "gemma 4 E4B it UD-Q6_K_XL",
+  "hf": "unsloth/gemma-4-E4B-it-GGUF:UD-Q6_K_XL",
   "defaults": {
-    "ctx_size": 262144,
+    "ctx_size": 131072,
     "batch_size": 1024,
     "ubatch_size": 256,
     "n_gpu_layers": -1,

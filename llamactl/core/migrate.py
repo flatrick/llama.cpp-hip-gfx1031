@@ -32,12 +32,13 @@ KNOWN_TOP_LEVEL: frozenset[str] = frozenset(
 
 # Fallback values run.py's build_server_args() hardcoded for absent keys.
 # Keys run.py only emitted when present (reasoning, cram, n_cpu_moe,
-# model_draft, no_mmap, no_warmup, no_mmproj, prefill_assistant) are NOT here.
+# model_draft, load_mode, no_warmup, no_mmproj, prefill_assistant, spec_type,
+# spec_draft_n_max, and n_gpu_layers — omitted so llama.cpp's --fit stays on)
+# are NOT here.
 # cache_type_k/v are also excluded: run.py's "f16" fallback equals
 # llama-server's own default, and real models set cache types per-backend —
 # materializing a model-level value would only mislead the dashboard.
 RUN_PY_IMPLICIT_DEFAULTS: dict[str, Any] = {
-    "n_gpu_layers": -1,
     "batch_size": 1024,
     "ubatch_size": 256,
     "parallel": 1,
@@ -61,6 +62,11 @@ def _convert_settings(raw: dict[str, Any]) -> dict[str, Any]:
         if key == "flash_attn" and isinstance(value, bool):
             if value:
                 out["flash_attn"] = "on"
+            continue
+        if key == "no_mmap" and isinstance(value, bool):
+            # --no-mmap was removed upstream in favour of --load-mode.
+            if value:
+                out["load_mode"] = "none"
             continue
         if key == "prefill_assistant" and isinstance(value, bool):
             if value:

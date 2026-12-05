@@ -1,5 +1,8 @@
 [tool.pytest.ini_options]
 asyncio_mode = "strict"
+# Keep pytest out of the llama.cpp-src submodule (its scripts/ carry test
+# dirs with deps we don't install).
+testpaths = ["tests", "test_run.py"]
 
 [tool.pyright]
 # Type-checking config for the repo. Run with: `pyright` (uses this section).

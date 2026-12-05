@@ -71,6 +71,20 @@ def test_convert_materializes_run_py_implicit_defaults() -> None:
     assert "min_p" not in data["presets"]["fast"]
 
 
+def test_convert_translates_no_mmap_to_load_mode() -> None:
+    # upstream llama.cpp removed --no-mmap in favour of --load-mode
+    data, _ = convert_to_plain(SAMPLE_JSON, "sample")
+    rocm = data["backends"]["rocm"]
+    assert rocm["load_mode"] == "none"
+    assert "no_mmap" not in rocm
+
+
+def test_convert_does_not_materialize_n_gpu_layers() -> None:
+    # an explicit -ngl disables llama.cpp's --fit; run.py omits it when unset
+    data, _ = convert_to_plain(SAMPLE_JSON, "sample")
+    assert "n_gpu_layers" not in data["settings"]
+
+
 def test_convert_renames_legacy_cache_keys_everywhere() -> None:
     data, _ = convert_to_plain(SAMPLE_JSON, "sample")
     assert data["backends"]["rocm"]["cache_type_k"] == "q8_0"

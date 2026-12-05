@@ -117,7 +117,7 @@ cache_type_k = "f16"
 
 [backends.rocm]
 cache_type_k = "q8_0"
-no_mmap = true
+load_mode = "none"
 
 [presets.cool]
 temp = 0.3
@@ -138,7 +138,7 @@ def test_backend_overrides_preset(tmp_path: Path) -> None:
     # preset set temp and cache_type_k; backend wins on cache_type_k
     assert settings["temp"] == 0.3
     assert settings["cache_type_k"] == "q8_0"
-    assert settings["no_mmap"] is True
+    assert settings["load_mode"] == "none"
 
 
 def test_overrides_win_over_everything(tmp_path: Path) -> None:

@@ -18,7 +18,6 @@ WORKDIR /llama.cpp
 RUN cmake -S . -B build -G Ninja \
     -DGGML_VULKAN=ON \
     -DCMAKE_BUILD_TYPE=Release \
-    -DLLAMA_CURL=ON \
     -DLLAMA_BUILD_BORINGSSL=ON \
     && cmake --build build --target llama-server -j$(nproc)
 
