@@ -180,7 +180,7 @@ def test_load_global_partial_file_fills_defaults(tmp_path: Path) -> None:
     cfg = load_global(path)
     assert cfg.default_backend == "vulkan"
     assert cfg.port == 8081
-    assert cfg.default_mode == "container"  # untouched default
+    assert cfg.default_mode == "native"  # untouched default
 
 
 def test_load_global_expands_user_paths(tmp_path: Path) -> None:

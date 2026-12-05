@@ -16,7 +16,7 @@ class ConfigError(Exception):
 @dataclass(frozen=True)
 class GlobalConfig:
     default_backend: str = "rocm"
-    default_mode: str = "container"
+    default_mode: str = "native"  # container is for A/B builds only
     port: int = 8080
     vram_budget_gb: float = 11.0
     hf_cache: Path = Path("~/.cache/huggingface").expanduser()
