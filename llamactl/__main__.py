@@ -3,6 +3,7 @@
 Subcommands:
   machine               GPU memory now, other VRAM users, budget, tools
   plan                  instant projection via llama-fit-params (no launch)
+  bench                 prefill/generation speed at context depths (llama-bench)
   sweep {ctx,moe,fit}   measured fit/speed sweeps (real launches)
 """
 from __future__ import annotations
@@ -15,7 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def main(argv: list[str] | None = None) -> int:
-    from llamactl import machine_cli, plan_cli, sweep_cli
+    from llamactl import bench_cli, machine_cli, plan_cli, sweep_cli
     from llamactl.cli_common import CliError
 
     parser = argparse.ArgumentParser(
@@ -25,6 +26,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command")
     machine_cli.add_parser(sub, REPO_ROOT)
     plan_cli.add_parser(sub, REPO_ROOT)
+    bench_cli.add_parser(sub, REPO_ROOT)
     sweep_cli.add_parser(sub, REPO_ROOT)
 
     args = parser.parse_args(argv)

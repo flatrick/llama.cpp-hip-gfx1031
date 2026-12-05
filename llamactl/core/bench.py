@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -58,7 +58,7 @@ class BenchRow:
 
 def bench_argv(settings: dict[str, Any], *, depths: Sequence[int], n_prompt: int, n_gen: int,
                reps: int, n_layers: int | None = None,
-               vary: dict[str, Sequence[Any]] | None = None) -> list[str]:
+               vary: Mapping[str, Sequence[Any]] | None = None) -> list[str]:
     """llama-bench arguments (without binary and -m). `vary` maps a settings key
     to several values that llama-bench runs as separate configurations."""
     s = dict(settings)
