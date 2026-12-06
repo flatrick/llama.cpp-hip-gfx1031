@@ -145,6 +145,7 @@ class FakeEnv:
         self.stopped = 0
         self.current: dict[str, Any] = {}
         self.preflight_done = False
+        self.fill_prompts: list[str] = []
 
     def env(self) -> sw.SweepEnv:
         return sw.SweepEnv(
@@ -179,13 +180,24 @@ class FakeEnv:
         self.now += s
 
     def vram(self, info: ServerInfo) -> VramSnapshot:
-        v = int(self.current["vram"] * GIB)
-        g = int(self.current.get("gtt", 0.1) * GIB)
+        filled = self.current.get("filled", False)
+        v = int(self.current.get("fill_vram" if filled else "vram",
+                                 self.current["vram"]) * GIB)
+        g = int(self.current.get("fill_gtt" if filled else "gtt",
+                                 self.current.get("gtt", 0.1)) * GIB)
         return VramSnapshot(v + g, {"drm-memory-vram": v, "drm-memory-gtt": g}, {})
 
     def http(self, url: str, payload: Any, timeout: float) -> Any:
         if url.endswith("/props"):
             return {"default_generation_settings": {"n_ctx": self.current["granted"]}}
+        if url.endswith("/tokenize"):  # 2 tokens per word in this fake tokenizer
+            return {"tokens": [0] * (2 * len(payload["content"].split()))}
+        content = payload["messages"][0]["content"]
+        if "what does the archive list" in content:  # the --fill request
+            self.current["filled"] = True
+            self.fill_prompts.append(content)
+            return {"timings": {"prompt_n": 2 * len(content.split()),
+                                "prompt_per_second": 400.0, "predicted_per_second": 20.0}}
         return {"timings": {"prompt_n": 2100, "prompt_per_second": 900.0,
                             "predicted_per_second": self.current.get("tps", 40.0),
                             "draft_n": 10, "draft_n_accepted": 9}}
@@ -324,3 +336,33 @@ def test_filler_prompt_length_scales() -> None:
     short, long = sw.filler_prompt(500), sw.filler_prompt(4000)
     assert 300 < len(short.split()) * 1.3 < 700
     assert len(long) > 6 * len(short)
+
+
+# ── --fill ────────────────────────────────────────────────────────────────────
+
+def test_fill_sizes_prompt_with_tokenizer_and_remeasures() -> None:
+    fake = FakeEnv(lambda s: {"vram": 7.0, "fill_vram": 7.05, "granted": 65536})
+    [r] = sw.run_arms(fake.env(), {"ctx_size": 65536}, [sw.Arm("a")], 8080,
+                      _opts(fill_pct=90, max_tokens=160))
+    target = int(65536 * 0.9) - 160 - sw.FILL_SAFETY_TOKENS
+    assert r.fill_tokens is not None and target - 100 < r.fill_tokens <= 65536 - 160
+    assert r.fill_vram_gib == pytest.approx(7.05) and r.fill_tg_tps == 20.0
+    assert r.verdict == "ok"
+
+
+def test_fill_gtt_growth_is_spill() -> None:
+    fake = FakeEnv(lambda s: {"vram": 7.0, "gtt": 0.1, "fill_gtt": 1.2, "granted": 32768})
+    [r] = sw.run_arms(fake.env(), {"ctx_size": 32768}, [sw.Arm("a")], 8080, _opts(fill_pct=80))
+    assert r.verdict == "spill?"
+
+
+def test_fill_vram_over_budget_is_over() -> None:
+    fake = FakeEnv(lambda s: {"vram": 9.5, "fill_vram": 10.4, "granted": 32768})
+    [r] = sw.run_arms(fake.env(), {"ctx_size": 32768}, [sw.Arm("a")], 8080, _opts(fill_pct=80))
+    assert r.verdict == "over"
+
+
+def test_no_fill_by_default() -> None:
+    fake = FakeEnv(lambda s: {"vram": 7.0, "granted": 32768})
+    [r] = sw.run_arms(fake.env(), {"ctx_size": 32768}, [sw.Arm("a")], 8080, _opts())
+    assert fake.fill_prompts == [] and r.fill_tokens is None

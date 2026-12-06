@@ -40,6 +40,10 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
         p.add_argument("--no-generate", action="store_true",
                        help="measure memory only, skip the speed sample")
         p.add_argument("--load-timeout", type=float, default=900.0, metavar="S")
+        p.add_argument("--fill", type=float, metavar="PCT",
+                       help="after load, fill PCT%% of the granted context and re-measure "
+                            "VRAM/GTT and speed at that depth (slow for big contexts)")
+        p.add_argument("--fill-timeout", type=float, default=3600.0, metavar="S")
         p.add_argument("--json", type=Path, metavar="PATH", help="also write results as JSON")
         p.set_defaults(repo_root=repo_root, func=run)
 
@@ -98,6 +102,15 @@ def _row(r: sw.ArmResult) -> str:
         notes.append(f"fit warning: {r.facts.fit_failure}")
     if notes:
         cells += "  (" + "; ".join(notes) + ")"
+    if r.fill_tokens is not None or r.fill_error:
+        if r.fill_error:
+            cells += f"\n{'':>12} fill: {r.fill_error}"
+        else:
+            grow = ("" if r.fill_vram_gib is None or r.vram_gib is None
+                    else f" ({r.fill_vram_gib - r.vram_gib:+.2f})")
+            cells += (f"\n{'':>12} at {r.fill_tokens} tokens: VRAM "
+                      f"{_f(r.fill_vram_gib, '.2f')}{grow} GTT {_f(r.fill_gtt_gib, '.2f')} · "
+                      f"pp {_f(r.fill_pp_tps, '.0f')} t/s · tg {_f(r.fill_tg_tps, '.1f')} t/s")
     if r.error:
         cells += "\n" + "\n".join("             | " + ln for ln in r.error.splitlines())
     return cells
@@ -172,8 +185,10 @@ def run(args: argparse.Namespace) -> int:
     opts = sw.SweepOptions(
         budget_gib=budget.gib, min_free_gib=budget.reserve_gib, max_tokens=args.max_tokens,
         prompt_tokens=args.prompt_tokens, generate=not args.no_generate,
-        load_timeout_s=args.load_timeout,
+        load_timeout_s=args.load_timeout, fill_pct=args.fill, fill_timeout_s=args.fill_timeout,
     )
+    if args.fill is not None and not 0 < args.fill <= 98:
+        raise CliError("--fill must be between 0 and 98 (percent of the granted context)")
 
     stop_when = lambda r: False  # noqa: E731
     if args.sweep_kind == "ctx":
