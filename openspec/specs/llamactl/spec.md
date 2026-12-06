@@ -169,11 +169,16 @@ Each server-engine row SHALL report MTP draft acceptance from `timings.draft_n_a
 - THEN the row is marked `cache miss`, pp is shown as `-`, and tg is reported
 
 ### Requirement: Server engine filler text
-The server engine SHALL build its prompts from the public-domain books in `llamactl/data/filler-sources.toml`, in the listed order, with the Project Gutenberg header and license text removed. It SHALL use copies cached in `public-domain/` and download missing ones from their URLs. The result SHALL record the filler's sha256. A row whose depth plus N exceeds the filler's token length SHALL be flagged `filler_wrapped`.
+The server engine SHALL build its prompts from the public-domain books in `llamactl/data/filler-sources.toml`, in the listed order, with the Project Gutenberg header and license text removed. It SHALL use copies cached in `public-domain/` and download missing ones from their URLs. The result SHALL record the filler's sha256 and token count. A row whose depth plus N exceeds the filler's token length SHALL be flagged `filler_wrapped`.
 
 #### Scenario: Same filler across runs
 - WHEN the server engine runs twice with the same build and model
 - THEN both runs send identical token arrays for the same depth and record the same filler sha256
+
+#### Scenario: Token count is recorded
+- GIVEN a fake server whose `/tokenize` returns 1000 tokens for the filler
+- WHEN the server engine runs, with one or more settings variants
+- THEN `/tokenize` is called once for the filler and the saved `-bench.json` has `filler.tokens = 1000`
 
 #### Scenario: Missing book is downloaded
 - GIVEN a filler book absent from `public-domain/`
