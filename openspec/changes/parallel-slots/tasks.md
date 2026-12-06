@@ -21,11 +21,11 @@ added the change itself.
 
 ## 4. Concurrent speed and fill
 
-- [ ] 4.1 Add `slots` to `GlobalConfig` (default 4, positive integer, error names `slots`) and a commented `# slots = 4` line in `configs/llamactl.toml`; tests in `test_config.py` for default, set value, and `0` / string rejected
-- [ ] 4.2 Read idle slots from `/slots` before a concurrent batch and fail the arm when fewer than N are idle; test with a fake `/slots` answer
-- [ ] 4.3 Concurrent speed in `sweep.py` for N > 1: N requests via a thread pool over `env.http`, distinct first lines `Agent i of N.`, equal `max_tokens` with `ignore_eos = true`, report fields from the "Concurrent speed report" requirement (`ArmResult` gains end-to-end throughput, decode rate, per-request min/mean tg, mean pp); make `FakeEnv` thread-safe; tests: a `threading.Barrier(4)` fake proves four requests are in flight with `ignore_eos`, the 160-token / 30-32-34-36 tok/s / 8 s / 90-130 case gives e2e 80, decode 132, min 30, mean 33, 360/520, one failing request fails the arm with its index in the error
-- [ ] 4.4 Concurrent fill for N > 1 (`_measure_fill`): N requests sized to PCT% of the per-slot context with distinct first lines, VRAM/GTT after the last; test with a Barrier fake that four ~8192-token fills run at once for 4 × 16384 at `--fill 50`
-- [ ] 4.5 Row notes for N > 1: `tg t/s` holds the decode rate, notes add `N req: e2e X tok/s; tg min Y mean Z; pp mean W`; `format_row` test
+- [x] 4.1 Add `slots` to `GlobalConfig` (default 4, positive integer, error names `slots`) and a `slots = 4` line in `configs/llamactl.toml` (the file lists its defaults uncommented and a test keeps it equal to them); tests in `test_config.py` for default, set value, and `0` / string rejected
+- [x] 4.2 Read idle slots from `/slots` before a concurrent batch and fail the arm when fewer than N are idle; test with a fake `/slots` answer
+- [x] 4.3 Concurrent speed in `sweep.py` for N > 1: N requests via a thread pool over `env.http`, distinct first lines `Agent i of N.`, equal `max_tokens` with `ignore_eos = true`, report fields from the "Concurrent speed report" requirement (`ArmResult` gains end-to-end throughput, decode rate, per-request min/mean tg, mean pp); make `FakeEnv` thread-safe; tests: a `threading.Barrier(4)` fake proves four requests are in flight with `ignore_eos`, the 160-token / 30-32-34-36 tok/s / 8 s / 90-130 case gives e2e 80, decode 132, min 30, mean 33, 360/520, one failing request fails the arm with its index in the error
+- [x] 4.4 Concurrent fill for N > 1 (`_measure_fill`): N requests sized to PCT% of the per-slot context with distinct first lines, VRAM/GTT after the last; test with a Barrier fake that four ~8192-token fills run at once for 4 × 16384 at `--fill 50`
+- [x] 4.5 Row notes for N > 1: `tg t/s` holds the decode rate, notes add `N req: e2e X tok/s; tg min Y mean Z; pp mean W`; `format_row` test
 
 ## 5. `sweep slots`
 

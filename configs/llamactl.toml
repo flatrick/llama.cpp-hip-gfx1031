@@ -6,6 +6,8 @@ port = 8080
 reserve_gb = 1.5              # VRAM to leave for other processes (desktop, browser);
                               # model budget = total - used now - reserve
 name_prefix = "llamactl"      # container-name / label prefix
+slots = 4                     # parallel slots `sweep slots` tests when --slots is not
+                              # given (4 = llama-server's auto slot count)
 
 # Cache mounts (defaults shown; uncomment to override)
 # hf_cache = "~/.cache/huggingface"

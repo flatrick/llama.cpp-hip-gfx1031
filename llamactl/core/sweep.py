@@ -28,6 +28,8 @@ Every guard below exists because its absence gives a plausible wrong answer:
 from __future__ import annotations
 
 import json
+import statistics
+from concurrent.futures import ThreadPoolExecutor
 import os
 import re
 import shutil
@@ -55,9 +57,11 @@ from llamactl.core.monitor import VramSnapshot, check_health, read_server_vram_s
 from llamactl.core.runtime import _default_runner, container_state, find_runtime
 from llamactl.core.serverapi import (  # filler_prompt: the speed sample's prompt
     REQUEST_ERRORS,
+    Timings,
     filler_prompt,
     granted_ctx,
     http_json,
+    idle_slots,
     server_slots,
     parse_timings,
     text_prefix,
@@ -252,6 +256,72 @@ class Arm:
 
 
 @dataclass
+class ConcurrentReport:
+    """N simultaneous requests: what the agents see and what the GPU decodes."""
+
+    requests: int
+    tokens: int                         # summed timings.predicted_n
+    wall_s: float                       # first send to last response
+    e2e_tps: float | None               # tokens / wall_s, prefill included
+    decode_tps: float | None            # summed per-request predicted_per_second
+    tg_min: float | None
+    tg_mean: float | None
+    pp_mean: float | None
+    draft: str | None                   # summed accepted / summed drafted
+    prompt_n_min: int | None = None     # smallest prompt any request processed
+
+
+def concurrent_report(timings: Sequence[Timings], wall_s: float) -> ConcurrentReport:
+    tg = [t.predicted_per_second for t in timings if t.predicted_per_second is not None]
+    pp = [t.prompt_per_second for t in timings if t.prompt_per_second is not None]
+    tokens = sum(t.predicted_n or 0 for t in timings)
+    drafted = sum(t.draft_n or 0 for t in timings)
+    accepted = sum(t.draft_n_accepted or 0 for t in timings)
+    return ConcurrentReport(
+        requests=len(timings), tokens=tokens, wall_s=wall_s,
+        e2e_tps=tokens / wall_s if wall_s > 0 and tokens else None,
+        decode_tps=sum(tg) if tg else None,
+        tg_min=min(tg) if tg else None,
+        tg_mean=statistics.fmean(tg) if tg else None,
+        pp_mean=statistics.fmean(pp) if pp else None,
+        draft=f"{accepted}/{drafted}" if drafted else None,
+        prompt_n_min=min((t.prompt_n for t in timings if t.prompt_n is not None), default=None),
+    )
+
+
+def agent_line(i: int, n: int) -> str:
+    """Distinct first line per concurrent request, so no slot reuses another's prefix."""
+    return f"Agent {i + 1} of {n}."
+
+
+class ConcurrentError(RuntimeError):
+    """A concurrent batch could not be measured."""
+
+
+def run_concurrent(env: SweepEnv, port: int, payloads: Sequence[dict[str, Any]],
+                   timeout: float) -> ConcurrentReport:
+    """Send all payloads at once to /v1/chat/completions; raises ConcurrentError when
+    fewer slots are idle than requests, or when any request fails."""
+    n = len(payloads)
+    idle = idle_slots(env.http, port)
+    if idle is not None and idle < n:
+        raise ConcurrentError(f"only {idle} of the server's slots are idle, need {n}")
+    url = f"http://127.0.0.1:{port}/v1/chat/completions"
+    t0 = env.clock()
+    with ThreadPoolExecutor(max_workers=n) as pool:
+        futures = [pool.submit(env.http, url, p, timeout) for p in payloads]
+        responses: list[Any] = []
+        for i, fut in enumerate(futures):
+            try:
+                responses.append(fut.result())
+            except REQUEST_ERRORS as exc:
+                raise ConcurrentError(f"request {i + 1} of {n} failed: {exc}") from exc
+    wall = env.clock() - t0
+    timings = [t for t in (parse_timings(r) for r in responses) if t is not None]
+    return concurrent_report(timings, wall)
+
+
+@dataclass
 class ArmResult:
     label: str
     settings: dict[str, Any]
@@ -269,6 +339,7 @@ class ArmResult:
     prompt_tps: float | None = None
     gen_tps: float | None = None
     draft: str | None = None            # "accepted/drafted"
+    concurrent: ConcurrentReport | None = None  # N > 1 slots: the N-request batch
     # --fill: the same server after a prompt filling `fill_pct` of the context
     fill_tokens: int | None = None      # prompt tokens the server actually processed
     fill_vram_gib: float | None = None
@@ -276,6 +347,7 @@ class ArmResult:
     fill_pp_tps: float | None = None
     fill_tg_tps: float | None = None
     fill_error: str | None = None
+    fill_concurrent: ConcurrentReport | None = None  # N > 1 slots: all slots filled at once
     facts: LoadFacts = field(default_factory=LoadFacts)
     verdict: str = ""
 
@@ -323,6 +395,10 @@ class SweepOptions:
 def _measure_speed(env: SweepEnv, port: int, opts: SweepOptions, result: ArmResult) -> None:
     prompt = filler_prompt(opts.prompt_tokens)
     content = (prompt + "\n\n" + CODE_PROMPT) if prompt else CODE_PROMPT
+    n = result.slots or 1
+    if n > 1:
+        _measure_concurrent_speed(env, port, opts, result, content, n)
+        return
     payload = {
         "model": "local",
         "messages": [{"role": "user", "content": content}],
@@ -344,13 +420,32 @@ def _measure_speed(env: SweepEnv, port: int, opts: SweepOptions, result: ArmResu
     result.draft = t.draft
 
 
+def _measure_concurrent_speed(env: SweepEnv, port: int, opts: SweepOptions,
+                              result: ArmResult, content: str, n: int) -> None:
+    """N requests at once, equal length (ignore_eos), distinct first lines. The row's
+    tg is the decode rate, pp the mean per-request prefill, draft the summed counts."""
+    payloads = [{"model": "local",
+                 "messages": [{"role": "user", "content": agent_line(i, n) + "\n\n" + content}],
+                 "max_tokens": opts.max_tokens, "temperature": 0, "ignore_eos": True}
+                for i in range(n)]
+    try:
+        rep = run_concurrent(env, port, payloads, opts.load_timeout_s)
+    except ConcurrentError as exc:
+        result.error = str(exc)
+        return
+    result.concurrent = rep
+    result.prompt_tps = rep.pp_mean
+    result.gen_tps = rep.decode_tps
+    result.draft = rep.draft
+
+
 FILL_SAFETY_TOKENS = 96  # chat template + question; keeps the prompt below the context
 FILL_QUESTION = "In one sentence: what happens in the last paragraph above?"
 
 
 def _measure_fill(env: SweepEnv, info: ServerInfo, port: int, opts: SweepOptions,
                   result: ArmResult) -> None:
-    ctx = result.granted_ctx or result.requested_ctx
+    ctx = result.granted_ctx or result.target_ctx  # per slot
     if not ctx or not opts.fill_pct:
         return
     target = int(ctx * opts.fill_pct / 100) - opts.max_tokens - FILL_SAFETY_TOKENS
@@ -361,6 +456,10 @@ def _measure_fill(env: SweepEnv, info: ServerInfo, port: int, opts: SweepOptions
         result.fill_error = "no filler text (load it with core/filler.py)"
         return
     text = text_prefix(env.http, port, opts.fill_text, target) + "\n\n" + FILL_QUESTION
+    n = result.slots or 1
+    if n > 1:
+        _measure_concurrent_fill(env, info, port, opts, result, text, n)
+        return
     payload = {"model": "local", "messages": [{"role": "user", "content": text}],
                "max_tokens": opts.max_tokens, "temperature": 0}
     try:
@@ -374,10 +473,33 @@ def _measure_fill(env: SweepEnv, info: ServerInfo, port: int, opts: SweepOptions
         result.fill_tokens = t.prompt_n
         result.fill_pp_tps = t.prompt_per_second
         result.fill_tg_tps = t.predicted_per_second
+    _read_fill_memory(env, info, result)
+
+
+def _read_fill_memory(env: SweepEnv, info: ServerInfo, result: ArmResult) -> None:
     snap = env.vram(info)
     if snap is not None:
         result.fill_vram_gib = snap.by_field.get("drm-memory-vram", 0) / GIB_KIB
         result.fill_gtt_gib = snap.by_field.get("drm-memory-gtt", 0) / GIB_KIB
+
+
+def _measure_concurrent_fill(env: SweepEnv, info: ServerInfo, port: int, opts: SweepOptions,
+                             result: ArmResult, text: str, n: int) -> None:
+    """Fill every slot at once (each agent deep in its context); memory after the last."""
+    payloads = [{"model": "local",
+                 "messages": [{"role": "user", "content": agent_line(i, n) + "\n\n" + text}],
+                 "max_tokens": opts.max_tokens, "temperature": 0, "ignore_eos": True}
+                for i in range(n)]
+    try:
+        rep = run_concurrent(env, port, payloads, opts.fill_timeout_s)
+    except ConcurrentError as exc:
+        result.fill_error = f"fill: {exc}"
+        return
+    result.fill_concurrent = rep
+    result.fill_pp_tps = rep.pp_mean
+    result.fill_tg_tps = rep.decode_tps
+    result.fill_tokens = rep.prompt_n_min
+    _read_fill_memory(env, info, result)
 
 
 def explicit_parallel(settings: dict[str, Any]) -> int | None:

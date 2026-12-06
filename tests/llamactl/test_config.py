@@ -220,6 +220,18 @@ def test_load_global_old_vram_budget_key_explains_replacement(tmp_path: Path) ->
         load_global(path)
 
 
+def test_load_global_slots_default_and_set(tmp_path: Path) -> None:
+    assert load_global(write(tmp_path, "a.toml", "port = 8080\n")).slots == 4
+    assert load_global(write(tmp_path, "b.toml", "slots = 2\n")).slots == 2
+
+
+@pytest.mark.parametrize("raw", ["slots = 0", "slots = -1", 'slots = "4"', "slots = 2.5",
+                                 "slots = true"])
+def test_load_global_invalid_slots_raises(tmp_path: Path, raw: str) -> None:
+    with pytest.raises(ConfigError, match="slots"):
+        load_global(write(tmp_path, "g.toml", raw + "\n"))
+
+
 def test_checked_in_global_config_equals_defaults() -> None:
     repo_root = Path(__file__).resolve().parents[2]
     cfg = load_global(repo_root / "configs" / "llamactl.toml")

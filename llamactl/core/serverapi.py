@@ -71,6 +71,18 @@ def server_slots(http: HttpFn, port: int) -> int | None:
     return len(slots) if isinstance(slots, list) and slots else None
 
 
+def idle_slots(http: HttpFn, port: int) -> int | None:
+    """Slots not processing a request (`/slots` entries with `is_processing` false),
+    or None when the endpoint doesn't answer."""
+    try:
+        slots = http(f"http://127.0.0.1:{port}/slots", None, 10)
+    except REQUEST_ERRORS:
+        return None
+    if not isinstance(slots, list):
+        return None
+    return sum(1 for s in slots if isinstance(s, dict) and s.get("is_processing") is False)
+
+
 def granted_ctx(http: HttpFn, port: int) -> int | None:
     """The context size the server granted, from `/props`
     (`default_generation_settings.n_ctx`, else a top-level `n_ctx`), or None."""

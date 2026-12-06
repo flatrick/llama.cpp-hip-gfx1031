@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,7 @@ import pytest
 from llamactl.core import sweep as sw
 from llamactl.core.lifecycle import ServerInfo, ServerState
 from llamactl.core.monitor import VramSnapshot
+from llamactl.core.serverapi import Timings
 from llamactl.cli_common import parse_set as _parse_set
 from llamactl.sweep_cli import format_row
 
@@ -160,6 +162,8 @@ class FakeEnv:
         self.current: dict[str, Any] = {}
         self.preflight_done = False
         self.fill_prompts: list[str] = []
+        self.chat_payloads: list[dict[str, Any]] = []
+        self.lock = threading.Lock()  # concurrent requests record from worker threads
 
     def env(self) -> sw.SweepEnv:
         return sw.SweepEnv(
@@ -215,13 +219,23 @@ class FakeEnv:
                 props["total_slots"] = self.n_slots()
             return props
         if url.endswith("/slots"):
-            return [{"id": i, "is_processing": False} for i in range(self.n_slots())]
+            busy = self.current.get("busy", 0)
+            return [{"id": i, "is_processing": i < busy} for i in range(self.n_slots())]
         if url.endswith("/tokenize"):  # 2 tokens per word in this fake tokenizer
             return {"tokens": [0] * (2 * len(payload["content"].split()))}
         content = payload["messages"][0]["content"]
+        with self.lock:
+            self.chat_payloads.append(payload)
+        fail = self.current.get("fail_agent")
+        if fail is not None and content.startswith(sw.agent_line(fail, self.n_slots())):
+            raise OSError("connection reset")
+        barrier = self.current.get("barrier")
+        if barrier is not None:  # releases only when N requests are in flight together
+            barrier.wait(timeout=5)
         if sw.FILL_QUESTION in content:  # the --fill request
-            self.current["filled"] = True
-            self.fill_prompts.append(content)
+            with self.lock:
+                self.current["filled"] = True
+                self.fill_prompts.append(content)
             return {"timings": {"prompt_n": 2 * len(content.split()),
                                 "prompt_per_second": 400.0, "predicted_per_second": 20.0}}
         return {"timings": {"prompt_n": 2100, "prompt_per_second": 900.0,
@@ -319,11 +333,98 @@ def test_format_row_shows_slots_and_ctx_per_slot() -> None:
     assert "asked 16384 per slot, got 8192" in format_row(short)
 
 
+def test_format_row_concurrent_note() -> None:
+    rep = sw.ConcurrentReport(requests=4, tokens=640, wall_s=8.0, e2e_tps=80.0,
+                              decode_tps=132.0, tg_min=30.0, tg_mean=33.0, pp_mean=830.0,
+                              draft="360/520")
+    r = sw.ArmResult("4 split", {"parallel": 4}, ok=True, requested_ctx=65536,
+                     granted_ctx=16384, slots=4, gen_tps=132.0, prompt_tps=830.0,
+                     draft="360/520", concurrent=rep, verdict="ok")
+    row = format_row(r)
+    assert "132.0" in row.split("  (")[0]  # tg column = decode rate
+    assert "4 req: e2e 80.0 tok/s; tg min 30.0 mean 33.0; pp mean 830" in row
+
+
 def test_results_json_carries_slots_and_target() -> None:
     r = sw.ArmResult("4", {"parallel": 4}, ok=True, requested_ctx=65536, granted_ctx=16384,
                      slots=4)
     arm = json.loads(sw.results_to_json([r]))["arms"][0]
     assert arm["slots"] == 4 and arm["target_ctx"] == 16384 and arm["clamped"] is False
+
+
+def test_four_slots_send_four_requests_at_once() -> None:
+    barrier = threading.Barrier(4)
+    fake = FakeEnv(lambda s: {"vram": 8.0, "granted": 16384, "barrier": barrier})
+    [r] = sw.run_arms(fake.env(), {"parallel": 4}, sw.ctx_arms([65536]), 8080,
+                      _opts(max_tokens=160))
+    assert r.verdict == "ok", r.error
+    assert len(fake.chat_payloads) == 4
+    firsts = {p["messages"][0]["content"].split("\n")[0] for p in fake.chat_payloads}
+    assert firsts == {f"Agent {i} of 4." for i in (1, 2, 3, 4)}
+    assert all(p["ignore_eos"] is True and p["max_tokens"] == 160 for p in fake.chat_payloads)
+    assert r.concurrent is not None and r.concurrent.requests == 4
+    assert r.gen_tps == pytest.approx(4 * 40.0)  # the row's tg is the decode rate
+    assert r.draft == "36/40"
+
+
+def test_one_slot_keeps_a_single_request_without_ignore_eos() -> None:
+    fake = FakeEnv(lambda s: {"vram": 8.0, "granted": 65536})
+    [r] = sw.run_arms(fake.env(), {"parallel": 1}, sw.ctx_arms([65536]), 8080, _opts())
+    assert len(fake.chat_payloads) == 1 and "ignore_eos" not in fake.chat_payloads[0]
+    assert r.concurrent is None
+
+
+def test_concurrent_report_numbers() -> None:
+    timings = [Timings(prompt_n=2100, prompt_per_second=pp, predicted_n=160,
+                       predicted_per_second=tg, draft_n=130, draft_n_accepted=90)
+               for tg, pp in ((30, 800), (32, 820), (34, 840), (36, 860))]
+    rep = sw.concurrent_report(timings, wall_s=8.0)
+    assert rep.tokens == 640 and rep.e2e_tps == pytest.approx(80.0)
+    assert rep.decode_tps == pytest.approx(132.0)
+    assert rep.tg_min == 30 and rep.tg_mean == pytest.approx(33.0)
+    assert rep.pp_mean == pytest.approx(830.0)
+    assert rep.draft == "360/520"
+
+
+def test_one_failing_concurrent_request_fails_the_arm() -> None:
+    fake = FakeEnv(lambda s: {"vram": 8.0, "granted": 16384, "fail_agent": 2})
+    [r] = sw.run_arms(fake.env(), {"parallel": 4}, sw.ctx_arms([65536]), 8080, _opts())
+    assert r.verdict == "fail" and r.error is not None
+    assert "request 3 of 4 failed" in r.error and "connection reset" in r.error
+    assert fake.stopped == 1
+
+
+def test_too_few_idle_slots_fails_before_sending() -> None:
+    fake = FakeEnv(lambda s: {"vram": 8.0, "granted": 16384, "busy": 1})
+    [r] = sw.run_arms(fake.env(), {"parallel": 4}, sw.ctx_arms([65536]), 8080, _opts())
+    assert r.verdict == "fail" and r.error is not None
+    assert "only 3" in r.error and "need 4" in r.error
+    assert fake.chat_payloads == []
+
+
+def test_four_slots_are_filled_at_once() -> None:
+    barrier = threading.Barrier(4)
+    fake = FakeEnv(lambda s: {"vram": 7.0, "fill_vram": 7.1, "granted": 16384})
+    env = fake.env()
+    real_http = fake.http
+
+    def http(url: str, payload: Any, timeout: float) -> Any:
+        if url.endswith("chat/completions") and sw.FILL_QUESTION in payload["messages"][0]["content"]:
+            barrier.wait(timeout=5)  # only the fill requests must overlap
+        return real_http(url, payload, timeout)
+
+    env.http = http
+    [r] = sw.run_arms(env, {"parallel": 4}, sw.ctx_arms([65536]), 8080,
+                      _opts(fill_pct=50, max_tokens=160, fill_text=BOOK))
+    assert r.fill_error is None and r.verdict == "ok", (r.fill_error, r.error)
+    assert len(fake.fill_prompts) == 4
+    firsts = {p.split("\n")[0] for p in fake.fill_prompts}
+    assert firsts == {f"Agent {i} of 4." for i in (1, 2, 3, 4)}
+    target = int(16384 * 0.5) - 160 - sw.FILL_SAFETY_TOKENS
+    for prompt in fake.fill_prompts:  # 2 tokens per word in the fake tokenizer
+        assert target - 64 <= 2 * len(prompt.split()) <= target + 64
+    assert r.fill_concurrent is not None and r.fill_concurrent.requests == 4
+    assert r.fill_vram_gib == pytest.approx(7.1)  # read after the last fill returned
 
 
 def test_server_dying_during_load_is_a_fail_with_log_tail() -> None:

@@ -86,6 +86,14 @@ HEADER = (f"{'arm':>12}{'slots':>6}{'ctx':>9}{'load s':>8}{'VRAM':>7}{'GTT':>6}{
           f"{'free':>6}{'pp t/s':>8}{'tg t/s':>8}{'draft':>9}  verdict")
 
 
+def concurrent_note(c: sw.ConcurrentReport) -> str:
+    """For N > 1 slots the row's tg is the decode rate (sum over requests); e2e is
+    what the agents see: all tokens over wall time, prefill included."""
+    return (f"{c.requests} req: e2e {_f(c.e2e_tps, '.1f')} tok/s; "
+            f"tg min {_f(c.tg_min, '.1f')} mean {_f(c.tg_mean, '.1f')}; "
+            f"pp mean {_f(c.pp_mean, '.0f')}")
+
+
 def format_row(r: sw.ArmResult) -> str:
     ctx = r.granted_ctx if r.granted_ctx is not None else r.requested_ctx
     cells = (f"{r.label:>12}{r.slots or '-':>6}{_f(ctx, 'd') if ctx else '-':>9}{_f(r.load_s, '.0f'):>8}"
@@ -93,6 +101,8 @@ def format_row(r: sw.ArmResult) -> str:
              f"{_f(r.gpu_free_gib, '.2f'):>6}{_f(r.prompt_tps, '.0f'):>8}"
              f"{_f(r.gen_tps, '.1f'):>8}{r.draft or '-':>9}  {r.verdict}")
     notes = []
+    if r.concurrent is not None:
+        notes.append(concurrent_note(r.concurrent))
     if r.clamped:
         per = " per slot" if (r.slots or 1) > 1 else ""
         notes.append(f"asked {r.target_ctx}{per}, got {r.granted_ctx}")
@@ -118,6 +128,8 @@ def format_row(r: sw.ArmResult) -> str:
             cells += (f"\n{'':>12} at {r.fill_tokens} tokens: VRAM "
                       f"{_f(r.fill_vram_gib, '.2f')}{grow} GTT {_f(r.fill_gtt_gib, '.2f')} · "
                       f"pp {_f(r.fill_pp_tps, '.0f')} t/s · tg {_f(r.fill_tg_tps, '.1f')} t/s")
+            if r.fill_concurrent is not None:
+                cells += f"  ({concurrent_note(r.fill_concurrent)})"
     if r.error:
         cells += "\n" + "\n".join("             | " + ln for ln in r.error.splitlines())
     return cells
@@ -233,7 +245,9 @@ def run(args: argparse.Namespace) -> int:
     print(f"{model.id} · {backend}/{mode} · {budget.describe()}")
     print("VRAM/GTT = this server's own allocation; proj = llama-fit-params projection "
           "(excludes MTP/mmproj); free = whole GPU after load;\n"
-          "slots = as the server reports them; ctx = context per slot (/props)\n")
+          "slots = as the server reports them; ctx = context per slot (/props);\n"
+          "with N > 1 slots, N requests run at once: tg = decode rate summed over them, "
+          "pp = mean per request\n")
     print(HEADER)
 
     try:

@@ -24,6 +24,9 @@ class GlobalConfig:
     hf_cache: Path = Path("~/.cache/huggingface").expanduser()
     llama_cache: Path = Path("~/.cache/llama.cpp").expanduser()
     name_prefix: str = "llamactl"
+    # Parallel slots for `sweep slots` when --slots is not given; 4 = llama-server's
+    # auto slot count (several agents on one server).
+    slots: int = 4
 
 
 @dataclass(frozen=True)
@@ -182,4 +185,9 @@ def load_global(path: Path) -> GlobalConfig:
         kwargs["name_prefix"] = _require_str(
             path, "name_prefix", data["name_prefix"]
         )
+    if "slots" in data:
+        n = _require_int(path, "slots", data["slots"])
+        if n < 1:
+            raise ConfigError(f"{path}: 'slots' must be at least 1, got {n}")
+        kwargs["slots"] = n
     return GlobalConfig(**kwargs)
