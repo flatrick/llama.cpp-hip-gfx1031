@@ -776,11 +776,17 @@ def base_settings_for(model: ModelConfig, preset: str | None, backend: str,
     return resolve_settings(model, preset, backend, overrides)
 
 
-def results_to_json(results: Sequence[ArmResult], extra: dict[str, Any] | None = None) -> str:
+def arm_dicts(results: Sequence[ArmResult]) -> list[dict[str, Any]]:
+    """Arms as stored: the dataclass fields plus the derived `clamped` and
+    `target_ctx` (properties, which asdict leaves out)."""
     rows = []
     for r in results:
         d = asdict(r)
         d["clamped"] = r.clamped
         d["target_ctx"] = r.target_ctx
         rows.append(d)
-    return json.dumps({**(extra or {}), "arms": rows}, indent=2, default=str)
+    return rows
+
+
+def results_to_json(results: Sequence[ArmResult], extra: dict[str, Any] | None = None) -> str:
+    return json.dumps({**(extra or {}), "arms": arm_dicts(results)}, indent=2, default=str)

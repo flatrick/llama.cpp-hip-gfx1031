@@ -217,6 +217,8 @@ def test_find_for_four_agents_writes_a_preset(monkeypatch, tmp_path, capsys) -> 
     assert "--preset agents-4" in out
     doc = json.loads(next((tmp_path / "results" / "m").glob("*-find.json")).read_text())
     assert doc["slots"] == 4 and doc["layout"] == "split" and doc["target_ctx"] == 16384
+    assert all(a["slots"] == 4 and a["target_ctx"] == 16384 and a["clamped"] is False
+               for a in doc["arms"])
 
 
 def test_find_slots_refuses_when_backend_overrides_the_preset(monkeypatch, tmp_path) -> None:

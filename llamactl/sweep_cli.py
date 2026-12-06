@@ -328,7 +328,7 @@ def run(args: argparse.Namespace) -> int:
     if not args.no_save and results:
         path = results_store.save(
             args.repo_root / "results", model.id, f"sweep-{args.sweep_kind}",
-            {**meta, "settings": base, "arms": results},
+            {**meta, "settings": base, "arms": sw.arm_dicts(results)},
             evidence_fn=lambda: results_store.evidence(budget.gpu))
         print(f"\nsaved {path.relative_to(args.repo_root)}")
     return 0

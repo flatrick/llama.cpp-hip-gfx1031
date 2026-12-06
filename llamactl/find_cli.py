@@ -210,7 +210,7 @@ def run(args: argparse.Namespace) -> int:
                                "layout": args.layout if args.slots is not None else None,
                                "budget_gib": budget.gib, "reserve_gib": budget.reserve_gib,
                                "margin_gib": extra, "fill_pct": args.fill, "settings": base,
-                               "arms": measured, "winner": None, "bench": []}
+                               "arms": sw.arm_dicts(measured), "winner": None, "bench": []}
     if res.winner is None:
         print("\nno setting measured ok; try a smaller --ctx, a lower --reserve, or "
               "`llamactl sweep` by hand")
