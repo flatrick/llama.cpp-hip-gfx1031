@@ -8,7 +8,7 @@ added the change itself.
 
 ## 1. Docs correction
 
-- [ ] 1.1 Fix `docs/tuning-guide.md` (the `parallel` section, the "Where VRAM goes" context row, the `parallel ↑ (not unified)` table row) and the `parallel` line in `AGENTS.md`: split KV divides `ctx_size` across slots, recurrent state (~68 MiB per slot here) and unified-KV compute grow; cite the four results files and the re-derive command from design.md; note that `llama-fit-params` has no `--kv-unified` flag, so `plan` cannot project the unified layout; verify by `rg -n "multipl|full KV" docs/tuning-guide.md AGENTS.md` finding no remaining claim that slots multiply KV
+- [x] 1.1 Fix `docs/tuning-guide.md` (the `parallel` section, the "Where VRAM goes" context row, the `parallel ↑ (not unified)` table row) and the `parallel` line in `AGENTS.md`: split KV divides `ctx_size` across slots, recurrent state (~68 MiB per slot here) and unified-KV compute grow; cite the four results files and the re-derive command from design.md; note that `llama-fit-params` has no `--kv-unified` flag, so `plan` cannot project the unified layout; verify by `rg -n "multipl|full KV" docs/tuning-guide.md AGENTS.md` finding no remaining claim that slots multiply KV
 
 ## 2. Load facts: recurrent-state buffer
 

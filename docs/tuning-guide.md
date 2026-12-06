@@ -25,7 +25,7 @@ model's GPU memory into three parts:
 | Part | What it is | Scales with |
 |------|------------|-------------|
 | **model** | weights on the GPU | quantization; for MoE, how many layers' experts stay on the GPU (`n_cpu_moe`) |
-| **context** | KV cache (and recurrent state for hybrid models) | `ctx_size` × KV type × attention layers; `parallel` unless the cache is unified |
+| **context** | KV cache (and recurrent state for hybrid models) | KV: `ctx_size` × KV type × attention layers, whatever `parallel` is; recurrent state: per slot |
 | **compute** | scratch buffers for a batch | `ubatch_size` (and the model's width) |
 
 Plus a small runtime overhead per process. The budget this repo checks against is
@@ -157,10 +157,54 @@ weights on CPU).
 
 ### `parallel` (`--parallel`)
 
-Number of server slots. llama-server now defaults to **auto** (4 slots sharing
-one unified KV cache). This repo's configs set `parallel = 1` for single-user
-use, so the whole context belongs to one conversation. More slots without a
-unified cache multiply the KV cache.
+Number of server slots: how many requests the server runs at the same time
+(for example several coding agents on one server). llama-server defaults to
+**auto**: 4 slots sharing one unified KV cache. This repo's configs set
+`parallel = 1` for single-user use, so the whole context belongs to one
+conversation.
+
+More slots **do not multiply the KV cache**. The total KV size is set by
+`ctx_size`; the slots share it in one of two layouts:
+
+- **split** (default for an explicit `--parallel N`): each slot gets a fixed
+  `ctx_size / N`. Four agents with 32k each need `ctx_size = 131072`.
+- **unified** (`--kv-unified`, default only when `--parallel` is auto): one
+  pool of `ctx_size` that any slot can fill. One agent can use more than its
+  share, but together they can't exceed `ctx_size`.
+  `--kv-unified-per-slot N` caps each slot at N without changing memory.
+
+`/props` reports the context **per slot** (`default_generation_settings.n_ctx`).
+
+What does grow with slots (measured, native b13022, Qwen4-35B-A3B-MTP,
+`n_cpu_moe = 34`, `ctx_size = 65536` in every case):
+
+| | per slot | recurrent state | compute (main / MTP draft) | VRAM |
+|---|---|---|---|---|
+| `parallel = 1` | 65536 | 68 MiB | 417 / 91 MiB | 7.86 GiB |
+| `parallel = 4`, split | 16384 | 273 MiB | 416 / 69 MiB | 8.04 GiB |
+| `parallel = 4`, unified | 65536 | 273 MiB | 442 / 224 MiB | 8.22 GiB |
+
+Attention KV was the same in all three (850 MiB, plus 160 MiB for the MTP
+draft context). So on a hybrid model each extra slot costs its recurrent
+state (about 68 MiB here), and unified KV costs about 180 MiB more compute
+than split, most of it in the MTP draft context.
+
+`llama-fit-params` (what `plan` runs) accepts `-np` but has no `--kv-unified`
+flag, so `plan` cannot project the unified layout; real launches (`sweep`,
+`find`) measure it.
+
+Evidence: `results/qwen4-35b-a3b-mtp/20261206T155710Z-sweep-ctx.json`,
+`…155730Z…`, `…155748Z…` (VRAM, KV buffers, context per slot). The recurrent
+state and compute sizes are in the server log (`state/logs/`, not committed);
+re-derive both with
+
+```bash
+python -m llamactl sweep ctx qwen4-35b-a3b-mtp --values 65536 --no-generate --set parallel=1
+python -m llamactl sweep ctx qwen4-35b-a3b-mtp --values 65536 --no-generate --set parallel=4
+python -m llamactl sweep ctx qwen4-35b-a3b-mtp --values 65536 --no-generate --set parallel=4 --set kv_unified=true
+```
+
+and read the `RS buffer size` and `compute buffer size` lines of each run's log.
 
 ### `ubatch_size` / `batch_size`
 
@@ -278,7 +322,7 @@ the configs carry them per model and per preset.
 | KV q8_0 → q4_0 | -- | ↓ | ↓ |
 | `n_cpu_moe` ↑ | ↓ | ↓↓ | ↓↓ |
 | `spec_type = "draft-mtp"` | -- | ↑↑ (if accepted) | ↑ |
-| `parallel` ↑ (not unified) | -- | -- | ↑↑ |
+| `parallel` ↑ | expected ↓ per request when slots are busy (not measured yet) | expected ↓ per request when slots are busy (not measured yet) | ↑ (recurrent state per slot; more with unified KV) |
 
 To measure it, `python -m llamactl bench MODEL` times both at context depths.
 With speculative decoding (`spec_type`, `model_draft`) it uses the server
