@@ -20,8 +20,8 @@ The probe cited by this change is force-added in the commit that adds the change
 
 ## 4. Sweep: code fill and thinking
 
-- [ ] 4.1 `sweep --filler books|code` (default `books`): code fill with the edit request, last anchor ≥ 6000 characters before the prefix end, fill error naming the smallest sufficient percentage, arm records the function and its distance in tokens; works for N > 1 slots (same request per slot after the distinct first line); tests for both "Code edit task for the fill" scenarios and a 4-slot fill
-- [ ] 4.2 `sweep --thinking off|on|both`: `chat_template_kwargs.enable_thinking` on speed and fill requests, `both` measures off then on in one launch, record mode and summed `reasoning_content` characters, nothing sent by default; rows show one line per mode; tests for the three "Per-request thinking switch" scenarios
+- [x] 4.1 `sweep --filler books|code` (default `books`): code fill with the edit request, last anchor ≥ 6000 characters before the prefix end, fill error naming the smallest sufficient percentage, arm records the function and its distance in tokens; works for N > 1 slots (same request per slot after the distinct first line); tests for both "Code edit task for the fill" scenarios and a 4-slot fill
+- [x] 4.2 `sweep --thinking off|on|both`: `chat_template_kwargs.enable_thinking` on speed and fill requests, `both` measures off then on in one launch, record mode and summed `reasoning_content` characters, nothing sent by default; rows show one line per mode; tests for the three "Per-request thinking switch" scenarios
 
 ## 5. Docs
 

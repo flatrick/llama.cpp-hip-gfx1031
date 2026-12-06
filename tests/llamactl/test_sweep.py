@@ -18,6 +18,7 @@ from llamactl import sweep_cli
 from llamactl.cli_common import CliError
 from llamactl.core.mapper import to_argv
 from llamactl.sweep_cli import format_row
+from llamactl.core.filler import EditAnchor
 
 GIB = sw.GIB_KIB
 
@@ -236,15 +237,25 @@ class FakeEnv:
         barrier = self.current.get("barrier")
         if barrier is not None:  # releases only when N requests are in flight together
             barrier.wait(timeout=5)
-        if sw.FILL_QUESTION in content:  # the --fill request
+        thinks = payload.get("chat_template_kwargs", {}).get("enable_thinking")
+        message = {"content": "x"}
+        if thinks and self.current.get("reasoning"):  # reasoning only when thinking is on
+            message["reasoning_content"] = "r" * self.current["reasoning"]
+        choices = [{"message": message}]
+        if sw.FILL_QUESTION in content or EDIT_MARK in content:  # the --fill request
             with self.lock:
                 self.current["filled"] = True
                 self.fill_prompts.append(content)
-            return {"timings": {"prompt_n": 2 * len(content.split()),
+            return {"choices": choices,
+                    "timings": {"prompt_n": 2 * len(content.split()),
                                 "prompt_per_second": 400.0, "predicted_per_second": 20.0}}
-        return {"timings": {"prompt_n": 2100, "prompt_per_second": 900.0,
+        return {"choices": choices,
+                "timings": {"prompt_n": 2100, "prompt_per_second": 900.0,
                             "predicted_per_second": self.current.get("tps", 40.0),
                             "draft_n": 10, "draft_n_accepted": 9}}
+
+
+EDIT_MARK = sw.EDIT_QUESTION.split("{line}")[1]
 
 
 def _opts(**kw: Any) -> sw.SweepOptions:
@@ -673,3 +684,156 @@ def test_no_fill_by_default() -> None:
     fake = FakeEnv(lambda s: {"vram": 7.0, "granted": 32768})
     [r] = sw.run_arms(fake.env(), {"ctx_size": 32768}, [sw.Arm("a")], 8080, _opts())
     assert fake.fill_prompts == [] and r.fill_tokens is None
+
+
+# ── --filler code: edit task ──────────────────────────────────────────────────
+
+# 5 characters and 2 fake tokens per word; anchors are offsets into this text.
+CODE = "word " * 20000
+ANCHORS = (EditAnchor("one.py", "python", "def one(x):", 5000),
+           EditAnchor("two.c", "c", "static int two(void){", 30000),
+           EditAnchor("three.ts", "typescript", "function three() {", 36000))
+
+
+def test_default_fill_uses_book_question_and_no_edit() -> None:
+    args = _sweep_args("--slot-ctx", "1024")
+    assert args.filler == "books"
+    fake = FakeEnv(lambda s: {"vram": 7.0, "granted": 32768})
+    [r] = sw.run_arms(fake.env(), {"ctx_size": 32768}, [sw.Arm("a")], 8080,
+                      _opts(fill_pct=50, fill_text=BOOK))
+    [prompt] = fake.fill_prompts
+    assert prompt.endswith(sw.FILL_QUESTION) and EDIT_MARK not in prompt
+    assert r.fill_edit_function is None
+
+
+def test_code_fill_names_last_qualifying_anchor() -> None:
+    fake = FakeEnv(lambda s: {"vram": 7.0, "granted": 32768})
+    [r] = sw.run_arms(fake.env(), {"ctx_size": 32768}, [sw.Arm("a")], 8080,
+                      _opts(fill_pct=50, max_tokens=160, fill_text=CODE, fill_anchors=ANCHORS))
+    assert r.fill_error is None, r.fill_error
+    [prompt] = fake.fill_prompts
+    # prefix ≈ 16064 tokens ≈ 40k chars: two.c starts ~10k chars back, three.ts < 6000
+    assert prompt.endswith(sw.EDIT_QUESTION.format(line="static int two(void){"))
+    assert sw.FILL_QUESTION not in prompt
+    assert (r.fill_edit_source, r.fill_edit_function) == ("two.c", "static int two(void){")
+    assert r.fill_edit_distance_tokens == 2 * len(prompt[30000:].split())
+    assert r.fill_draft is None                     # the fake fill reply drafts nothing
+
+
+def test_pick_anchor_needs_6000_chars_before_end() -> None:
+    assert sw.pick_anchor(ANCHORS, 39000) == ANCHORS[1]    # 36000 + 6000 > 39000
+    assert sw.pick_anchor(ANCHORS, 42000) == ANCHORS[2]
+    assert sw.pick_anchor(ANCHORS, 10999) is None          # 5000 + 6000
+
+
+def test_code_fill_too_small_sends_nothing_and_names_pct() -> None:
+    fake = FakeEnv(lambda s: {"vram": 7.0, "granted": 32768})
+    [r] = sw.run_arms(fake.env(), {"ctx_size": 32768}, [sw.Arm("a")], 8080,
+                      _opts(fill_pct=10, max_tokens=160, fill_text=CODE, fill_anchors=ANCHORS))
+    assert fake.fill_prompts == []
+    # 11000 chars = 2200 words = 4400 tokens; + 320 reserve, / 0.97 → 14.85% of 32768
+    assert r.fill_error is not None and "--fill 15" in r.fill_error and "one.py" in r.fill_error
+    assert r.fill_edit_function is None
+
+
+def test_code_fill_on_four_slots_same_request_after_agent_line() -> None:
+    fake = FakeEnv(lambda s: {"vram": 7.0, "fill_vram": 7.1, "granted": 32768})
+    [r] = sw.run_arms(fake.env(), {"parallel": 4}, sw.ctx_arms([131072]), 8080,
+                      _opts(fill_pct=50, max_tokens=160, fill_text=CODE, fill_anchors=ANCHORS))
+    assert r.fill_error is None and r.fill_concurrent is not None, (r.fill_error, r.error)
+    assert len(fake.fill_prompts) == 4
+    assert {p.split("\n")[0] for p in fake.fill_prompts} == {f"Agent {i} of 4." for i in (1, 2, 3, 4)}
+    assert len({p.split("\n", 2)[2] for p in fake.fill_prompts}) == 1   # same text after it
+    assert all(p.endswith(sw.EDIT_QUESTION.format(line="static int two(void){"))
+               for p in fake.fill_prompts)
+    assert r.fill_edit_source == "two.c"
+
+
+def test_format_row_shows_edit_task() -> None:
+    r = sw.ArmResult("a", {}, ok=True, fill_tokens=16000, fill_tg_tps=40.0, fill_draft="90/100",
+                     fill_edit_source="two.c", fill_edit_function="static int two(void){",
+                     fill_edit_distance_tokens=4000)
+    out = format_row(r)
+    assert "draft 90/100" in out and "`static int two(void){` (two.c)" in out and "4000 tokens" in out
+
+
+# ── --thinking ────────────────────────────────────────────────────────────────
+
+def _kwargs(payloads: list[dict[str, Any]]) -> list[Any]:
+    return [p.get("chat_template_kwargs") for p in payloads]
+
+
+def test_thinking_both_modes_on_one_launch() -> None:
+    fake = FakeEnv(lambda s: {"vram": 7.0, "granted": 32768, "reasoning": 895})
+    [r] = sw.run_arms(fake.env(), {"ctx_size": 32768}, [sw.Arm("a")], 8080,
+                      _opts(thinking="both"))
+    assert len(fake.launched) == 1
+    assert _kwargs(fake.chat_payloads) == [{"enable_thinking": False}, {"enable_thinking": True}]
+    assert [(t.mode, t.reasoning_chars) for t in r.thinking_runs] == [("off", 0), ("on", 895)]
+    assert r.thinking == "both" and r.reasoning_chars == 0      # the row shows thinking off
+    assert r.ok
+
+
+def test_thinking_default_sends_nothing() -> None:
+    fake = FakeEnv(lambda s: {"vram": 7.0, "granted": 32768})
+    [r] = sw.run_arms(fake.env(), {"ctx_size": 32768}, [sw.Arm("a")], 8080,
+                      _opts(fill_pct=50, fill_text=BOOK))
+    assert len(fake.chat_payloads) == 2                       # speed + fill
+    assert all("chat_template_kwargs" not in p for p in fake.chat_payloads)
+    assert r.thinking is None and r.thinking_runs == []
+
+
+def test_thinking_on_records_reasoning_length() -> None:
+    fake = FakeEnv(lambda s: {"vram": 7.0, "granted": 32768, "reasoning": 895})
+    [r] = sw.run_arms(fake.env(), {"ctx_size": 32768}, [sw.Arm("a")], 8080,
+                      _opts(thinking="on"))
+    assert _kwargs(fake.chat_payloads) == [{"enable_thinking": True}]
+    [t] = r.thinking_runs
+    assert (t.mode, t.reasoning_chars) == ("on", 895) and r.reasoning_chars == 895
+
+
+def test_thinking_both_with_fill_order_and_peak_memory() -> None:
+    fake = FakeEnv(lambda s: {"vram": 7.0, "fill_vram": 7.3, "granted": 32768, "reasoning": 40})
+    [r] = sw.run_arms(fake.env(), {"ctx_size": 32768}, [sw.Arm("a")], 8080,
+                      _opts(fill_pct=50, fill_text=CODE, fill_anchors=ANCHORS, thinking="both"))
+    assert len(fake.launched) == 1
+    kinds = ["fill" if EDIT_MARK in p["messages"][0]["content"] else "speed"
+             for p in fake.chat_payloads]
+    assert kinds == ["speed", "speed", "fill", "fill"]
+    assert _kwargs(fake.chat_payloads) == [{"enable_thinking": v} for v in (False, True) * 2]
+    assert len(set(fake.fill_prompts)) == 1                   # one fill prompt, sent per mode
+    off, on = r.thinking_runs
+    assert off.fill_reasoning_chars == 0 and on.fill_reasoning_chars == 40
+    assert off.fill_tokens and on.fill_tokens and r.fill_vram_gib == pytest.approx(7.3)
+
+
+def test_thinking_concurrent_reasoning_is_summed() -> None:
+    fake = FakeEnv(lambda s: {"vram": 7.0, "granted": 32768, "reasoning": 100})
+    [r] = sw.run_arms(fake.env(), {"parallel": 4}, sw.ctx_arms([131072]), 8080,
+                      _opts(thinking="on"))
+    assert len(fake.chat_payloads) == 4
+    assert r.thinking_runs[0].reasoning_chars == 400
+
+
+def test_thinking_fill_error_is_kept_per_mode() -> None:
+    fake = FakeEnv(lambda s: {"vram": 7.0, "granted": 32768})
+    [r] = sw.run_arms(fake.env(), {"ctx_size": 32768}, [sw.Arm("a")], 8080,
+                      _opts(fill_pct=10, fill_text=CODE, fill_anchors=ANCHORS, thinking="both"))
+    assert fake.fill_prompts == []
+    assert all(t.fill_error and "--fill 15" in t.fill_error for t in r.thinking_runs)
+
+
+def test_format_row_one_line_per_thinking_mode() -> None:
+    runs = [sw.ThinkingRun("off", gen_tps=40.0, draft="9/10", reasoning_chars=0),
+            sw.ThinkingRun("on", gen_tps=35.0, draft="8/10", reasoning_chars=895,
+                           fill_tokens=16000, fill_tg_tps=30.0, fill_reasoning_chars=1200)]
+    r = sw.ArmResult("a", {}, ok=True, gen_tps=40.0, thinking="both", thinking_runs=runs)
+    lines = format_row(r).splitlines()
+    assert sum("thinking off:" in ln for ln in lines) == 1
+    on = next(ln for ln in lines if "thinking on:" in ln)
+    assert "reasoning 895 chars" in on and "fill:" in on and "reasoning 1200 chars" in on
+
+
+def test_thinking_option_parses() -> None:
+    assert _sweep_args("--slot-ctx", "1024").thinking is None
+    assert _sweep_args("--slot-ctx", "1024", "--thinking", "both").thinking == "both"

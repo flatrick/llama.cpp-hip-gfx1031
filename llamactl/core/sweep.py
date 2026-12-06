@@ -28,6 +28,7 @@ Every guard below exists because its absence gives a plausible wrong answer:
 from __future__ import annotations
 
 import json
+import math
 import statistics
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -41,6 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from llamactl.core.config import GlobalConfig, ModelConfig, resolve_settings
+from llamactl.core.filler import EditAnchor
 from llamactl.core.project import ProjectionError, Projector
 from llamactl.core.lifecycle import (
     ServerInfo,
@@ -59,6 +61,7 @@ from llamactl.core.serverapi import (  # filler_prompt: the speed sample's promp
     REQUEST_ERRORS,
     Timings,
     filler_prompt,
+    count_tokens,
     granted_ctx,
     http_json,
     idle_slots,
@@ -269,9 +272,20 @@ class ConcurrentReport:
     pp_mean: float | None
     draft: str | None                   # summed accepted / summed drafted
     prompt_n_min: int | None = None     # smallest prompt any request processed
+    reasoning_chars: int = 0            # summed length of the returned reasoning_content
 
 
-def concurrent_report(timings: Sequence[Timings], wall_s: float) -> ConcurrentReport:
+def reasoning_chars(resp: Any) -> int:
+    """Length of the first choice's `reasoning_content` (0 when absent)."""
+    try:
+        text = resp["choices"][0]["message"].get("reasoning_content")
+    except (KeyError, IndexError, TypeError, AttributeError):
+        return 0
+    return len(text) if isinstance(text, str) else 0
+
+
+def concurrent_report(timings: Sequence[Timings], wall_s: float,
+                      reasoning: int = 0) -> ConcurrentReport:
     tg = [t.predicted_per_second for t in timings if t.predicted_per_second is not None]
     pp = [t.prompt_per_second for t in timings if t.prompt_per_second is not None]
     tokens = sum(t.predicted_n or 0 for t in timings)
@@ -286,6 +300,7 @@ def concurrent_report(timings: Sequence[Timings], wall_s: float) -> ConcurrentRe
         pp_mean=statistics.fmean(pp) if pp else None,
         draft=f"{accepted}/{drafted}" if drafted else None,
         prompt_n_min=min((t.prompt_n for t in timings if t.prompt_n is not None), default=None),
+        reasoning_chars=reasoning,
     )
 
 
@@ -318,7 +333,60 @@ def run_concurrent(env: SweepEnv, port: int, payloads: Sequence[dict[str, Any]],
                 raise ConcurrentError(f"request {i + 1} of {n} failed: {exc}") from exc
     wall = env.clock() - t0
     timings = [t for t in (parse_timings(r) for r in responses) if t is not None]
-    return concurrent_report(timings, wall)
+    return concurrent_report(timings, wall, sum(reasoning_chars(r) for r in responses))
+
+
+THINKING_CHOICES: tuple[str, ...] = ("off", "on", "both")
+
+
+def thinking_modes(thinking: str | None) -> list[bool | None]:
+    """enable_thinking per measurement: None = send nothing (the default)."""
+    modes: dict[str | None, list[bool | None]] = {
+        None: [None], "off": [False], "on": [True], "both": [False, True]}
+    return modes[thinking]
+
+
+def with_thinking(payload: dict[str, Any], thinking: bool | None) -> dict[str, Any]:
+    """The per-request thinking switch; without --thinking the payload is unchanged."""
+    if thinking is not None:
+        payload["chat_template_kwargs"] = {"enable_thinking": thinking}
+    return payload
+
+
+@dataclass
+class ThinkingRun:
+    """One thinking mode's speed sample and fill, on the same loaded server."""
+    mode: str                           # off | on
+    prompt_n: int | None = None
+    prompt_tps: float | None = None
+    gen_tps: float | None = None
+    draft: str | None = None
+    reasoning_chars: int | None = None
+    concurrent: ConcurrentReport | None = None
+    fill_tokens: int | None = None
+    fill_vram_gib: float | None = None
+    fill_gtt_gib: float | None = None
+    fill_pp_tps: float | None = None
+    fill_tg_tps: float | None = None
+    fill_draft: str | None = None
+    fill_reasoning_chars: int | None = None
+    fill_error: str | None = None
+    fill_concurrent: ConcurrentReport | None = None
+
+
+SPEED_FIELDS = ("prompt_n", "prompt_tps", "gen_tps", "draft", "reasoning_chars", "concurrent")
+FILL_FIELDS = ("fill_tokens", "fill_vram_gib", "fill_gtt_gib", "fill_pp_tps", "fill_tg_tps",
+               "fill_draft", "fill_reasoning_chars", "fill_error", "fill_concurrent")
+
+
+def _copy_fields(src: Any, dst: Any, names: Sequence[str]) -> None:
+    for n in names:
+        setattr(dst, n, getattr(src, n))
+
+
+def _clear_fields(obj: Any, names: Sequence[str]) -> None:
+    for n in names:
+        setattr(obj, n, None)
 
 
 @dataclass
@@ -339,6 +407,7 @@ class ArmResult:
     prompt_tps: float | None = None
     gen_tps: float | None = None
     draft: str | None = None            # "accepted/drafted"
+    reasoning_chars: int | None = None  # length of the returned reasoning_content
     concurrent: ConcurrentReport | None = None  # N > 1 slots: the N-request batch
     # --fill: the same server after a prompt filling `fill_pct` of the context
     fill_tokens: int | None = None      # prompt tokens the server actually processed
@@ -348,8 +417,18 @@ class ArmResult:
     fill_tg_tps: float | None = None
     fill_error: str | None = None
     fill_concurrent: ConcurrentReport | None = None  # N > 1 slots: all slots filled at once
+    fill_draft: str | None = None       # "accepted/drafted" of the fill request(s)
+    fill_reasoning_chars: int | None = None
+    # --filler code: the function the edit request names, and how far back it starts
+    fill_edit_source: str | None = None
+    fill_edit_function: str | None = None
+    fill_edit_distance_tokens: int | None = None
     facts: LoadFacts = field(default_factory=LoadFacts)
     verdict: str = ""
+    # --thinking: one entry per mode (off before on); the fields above then hold the
+    # first mode, except fill VRAM/GTT, which hold the highest reading
+    thinking: str | None = None
+    thinking_runs: list[ThinkingRun] = field(default_factory=list)
 
     @property
     def clamped(self) -> bool:
@@ -389,28 +468,32 @@ class SweepOptions:
     poll_s: float = 1.0
     fill_pct: float | None = None       # fill this % of the granted context after load
     fill_timeout_s: float = 3600.0
-    fill_text: str | None = None        # what to fill with: the book filler (core/filler.py)
+    fill_text: str | None = None        # what to fill with: a filler's text (core/filler.py)
+    fill_anchors: tuple[EditAnchor, ...] = ()  # code filler: ask the edit task instead
+    thinking: str | None = None         # off | on | both; None sends no template kwargs
 
 
-def _measure_speed(env: SweepEnv, port: int, opts: SweepOptions, result: ArmResult) -> None:
+def _measure_speed(env: SweepEnv, port: int, opts: SweepOptions, result: ArmResult,
+                   thinking: bool | None = None) -> None:
     prompt = filler_prompt(opts.prompt_tokens)
     content = (prompt + "\n\n" + CODE_PROMPT) if prompt else CODE_PROMPT
     n = result.slots or 1
     if n > 1:
-        _measure_concurrent_speed(env, port, opts, result, content, n)
+        _measure_concurrent_speed(env, port, opts, result, content, n, thinking)
         return
-    payload = {
+    payload = with_thinking({
         "model": "local",
         "messages": [{"role": "user", "content": content}],
         "max_tokens": opts.max_tokens,
         "temperature": 0,
-    }
+    }, thinking)
     try:
         resp = env.http(f"http://127.0.0.1:{port}/v1/chat/completions", payload,
                         opts.load_timeout_s)
     except REQUEST_ERRORS as exc:
         result.error = f"request failed: {exc}"
         return
+    result.reasoning_chars = reasoning_chars(resp)
     t = parse_timings(resp)
     if t is None:
         return
@@ -421,13 +504,15 @@ def _measure_speed(env: SweepEnv, port: int, opts: SweepOptions, result: ArmResu
 
 
 def _measure_concurrent_speed(env: SweepEnv, port: int, opts: SweepOptions,
-                              result: ArmResult, content: str, n: int) -> None:
+                              result: ArmResult, content: str, n: int,
+                              thinking: bool | None = None) -> None:
     """N requests at once, equal length (ignore_eos), distinct first lines. The row's
     tg is the decode rate, pp the mean per-request prefill, draft the summed counts."""
-    payloads = [{"model": "local",
-                 "messages": [{"role": "user", "content": agent_line(i, n) + "\n\n" + content}],
-                 "max_tokens": opts.max_tokens, "temperature": 0, "ignore_eos": True}
-                for i in range(n)]
+    payloads = [with_thinking(
+        {"model": "local",
+         "messages": [{"role": "user", "content": agent_line(i, n) + "\n\n" + content}],
+         "max_tokens": opts.max_tokens, "temperature": 0, "ignore_eos": True}, thinking)
+        for i in range(n)]
     try:
         rep = run_concurrent(env, port, payloads, opts.load_timeout_s)
     except ConcurrentError as exc:
@@ -437,42 +522,93 @@ def _measure_concurrent_speed(env: SweepEnv, port: int, opts: SweepOptions,
     result.prompt_tps = rep.pp_mean
     result.gen_tps = rep.decode_tps
     result.draft = rep.draft
+    result.reasoning_chars = rep.reasoning_chars
 
 
 FILL_SAFETY_TOKENS = 96  # chat template + question; keeps the prompt below the context
 FILL_QUESTION = "In one sentence: what happens in the last paragraph above?"
+# Code fill: the request names a function that starts at least this far before the
+# end of the code, so the whole function is likely in context.
+EDIT_MIN_CHARS_BEFORE_END = 6000
+EDIT_EXTRA_TOKENS = 64   # the edit request is longer than FILL_QUESTION
+EDIT_QUESTION = ("Return the complete `{line}` definition from above unchanged except: "
+                 "rename its first local variable to a more descriptive name everywhere "
+                 "it is used. Output only code.")
 
 
-def _measure_fill(env: SweepEnv, info: ServerInfo, port: int, opts: SweepOptions,
-                  result: ArmResult) -> None:
+def pick_anchor(anchors: Sequence[EditAnchor], prefix_chars: int) -> EditAnchor | None:
+    """The last anchor starting at least EDIT_MIN_CHARS_BEFORE_END before the end."""
+    ok = [a for a in anchors if a.offset <= prefix_chars - EDIT_MIN_CHARS_BEFORE_END]
+    return max(ok, key=lambda a: a.offset) if ok else None
+
+
+def min_fill_pct(env: SweepEnv, port: int, opts: SweepOptions, ctx: int, anchor: EditAnchor,
+                 prefix: str, target: int) -> int:
+    """Smallest --fill whose prefix holds `anchor` plus EDIT_MIN_CHARS_BEFORE_END: tokens of
+    that much filler (server's count, else the prefix's ratio) plus the fill's reserve, and
+    3% for text_prefix's undershoot."""
+    need_chars = anchor.offset + EDIT_MIN_CHARS_BEFORE_END
+    text = opts.fill_text or ""
+    n = count_tokens(env.http, port, text[:need_chars])
+    if n is None:
+        n = math.ceil(need_chars * target / max(len(prefix), 1))
+    reserve = opts.max_tokens + FILL_SAFETY_TOKENS + EDIT_EXTRA_TOKENS
+    return math.ceil((n + reserve) / 0.97 * 100 / ctx)
+
+
+def _fill_content(env: SweepEnv, port: int, opts: SweepOptions,
+                  result: ArmResult) -> str | None:
+    """The fill prompt (filler prefix + question or edit request), or None with
+    result.fill_error set. Code: records the named function and its distance."""
     ctx = result.granted_ctx or result.target_ctx  # per slot
     if not ctx or not opts.fill_pct:
-        return
-    target = int(ctx * opts.fill_pct / 100) - opts.max_tokens - FILL_SAFETY_TOKENS
+        return None
+    code = bool(opts.fill_anchors)
+    target = (int(ctx * opts.fill_pct / 100) - opts.max_tokens - FILL_SAFETY_TOKENS
+              - (EDIT_EXTRA_TOKENS if code else 0))
     if target <= 0:
         result.fill_error = "context too small to fill"
-        return
+        return None
     if not opts.fill_text:
         result.fill_error = "no filler text (load it with core/filler.py)"
-        return
-    text = text_prefix(env.http, port, opts.fill_text, target) + "\n\n" + FILL_QUESTION
+        return None
+    prefix = text_prefix(env.http, port, opts.fill_text, target)
+    if not code:
+        return prefix + "\n\n" + FILL_QUESTION
+    anchor = pick_anchor(opts.fill_anchors, len(prefix))
+    if anchor is None:
+        first = min(opts.fill_anchors, key=lambda a: a.offset)
+        pct = min_fill_pct(env, port, opts, ctx, first, prefix, target)
+        result.fill_error = (f"fill too small for the code edit task: the first function "
+                             f"({first.source}) needs --fill {pct} or more")
+        return None
+    text = prefix + "\n\n" + EDIT_QUESTION.format(line=anchor.line)
+    result.fill_edit_source, result.fill_edit_function = anchor.source, anchor.line
+    result.fill_edit_distance_tokens = count_tokens(env.http, port, text[anchor.offset:])
+    return text
+
+
+def _send_fill(env: SweepEnv, info: ServerInfo, port: int, opts: SweepOptions,
+               result: ArmResult, text: str, thinking: bool | None = None) -> None:
     n = result.slots or 1
     if n > 1:
-        _measure_concurrent_fill(env, info, port, opts, result, text, n)
+        _measure_concurrent_fill(env, info, port, opts, result, text, n, thinking)
         return
-    payload = {"model": "local", "messages": [{"role": "user", "content": text}],
-               "max_tokens": opts.max_tokens, "temperature": 0}
+    payload = with_thinking({"model": "local", "messages": [{"role": "user", "content": text}],
+                             "max_tokens": opts.max_tokens, "temperature": 0}, thinking)
     try:
         resp = env.http(f"http://127.0.0.1:{port}/v1/chat/completions", payload,
                         opts.fill_timeout_s)
     except REQUEST_ERRORS as exc:
         result.fill_error = f"fill request failed: {exc}"
         return
+    result.fill_reasoning_chars = reasoning_chars(resp)
     t = parse_timings(resp)
     if t is not None:
         result.fill_tokens = t.prompt_n
         result.fill_pp_tps = t.prompt_per_second
         result.fill_tg_tps = t.predicted_per_second
+        result.fill_draft = t.draft
     _read_fill_memory(env, info, result)
 
 
@@ -484,12 +620,14 @@ def _read_fill_memory(env: SweepEnv, info: ServerInfo, result: ArmResult) -> Non
 
 
 def _measure_concurrent_fill(env: SweepEnv, info: ServerInfo, port: int, opts: SweepOptions,
-                             result: ArmResult, text: str, n: int) -> None:
+                             result: ArmResult, text: str, n: int,
+                             thinking: bool | None = None) -> None:
     """Fill every slot at once (each agent deep in its context); memory after the last."""
-    payloads = [{"model": "local",
-                 "messages": [{"role": "user", "content": agent_line(i, n) + "\n\n" + text}],
-                 "max_tokens": opts.max_tokens, "temperature": 0, "ignore_eos": True}
-                for i in range(n)]
+    payloads = [with_thinking(
+        {"model": "local",
+         "messages": [{"role": "user", "content": agent_line(i, n) + "\n\n" + text}],
+         "max_tokens": opts.max_tokens, "temperature": 0, "ignore_eos": True}, thinking)
+        for i in range(n)]
     try:
         rep = run_concurrent(env, port, payloads, opts.fill_timeout_s)
     except ConcurrentError as exc:
@@ -499,7 +637,41 @@ def _measure_concurrent_fill(env: SweepEnv, info: ServerInfo, port: int, opts: S
     result.fill_pp_tps = rep.pp_mean
     result.fill_tg_tps = rep.decode_tps
     result.fill_tokens = rep.prompt_n_min
+    result.fill_draft = rep.draft
+    result.fill_reasoning_chars = rep.reasoning_chars
     _read_fill_memory(env, info, result)
+
+
+def _measure_modes(env: SweepEnv, info: ServerInfo, port: int, opts: SweepOptions,
+                   result: ArmResult) -> None:
+    """Speed sample, then fill, once per thinking mode on the loaded server: with
+    `both`, speed off, speed on, fill off, fill on. The fill prompt is built once."""
+    modes = thinking_modes(opts.thinking)
+    runs = ([ThinkingRun("on" if m else "off") for m in modes]
+            if opts.thinking is not None else [])
+    result.thinking, result.thinking_runs = opts.thinking, runs
+    if opts.generate:
+        for i, mode in enumerate(modes):
+            _clear_fields(result, SPEED_FIELDS)
+            _measure_speed(env, port, opts, result, mode)
+            if runs:
+                _copy_fields(result, runs[i], SPEED_FIELDS)
+            if result.error is not None:
+                return
+    if opts.fill_pct:
+        text = _fill_content(env, port, opts, result)
+        for i, mode in enumerate(modes):
+            if text is not None:
+                _clear_fields(result, FILL_FIELDS)
+                _send_fill(env, info, port, opts, result, text, mode)
+            if runs:
+                _copy_fields(result, runs[i], FILL_FIELDS)
+    if len(runs) > 1:  # the row shows the first mode; the fill's peak memory counts
+        _copy_fields(runs[0], result, SPEED_FIELDS + FILL_FIELDS)
+        result.fill_vram_gib = max((r.fill_vram_gib for r in runs
+                                    if r.fill_vram_gib is not None), default=None)
+        result.fill_gtt_gib = max((r.fill_gtt_gib for r in runs
+                                   if r.fill_gtt_gib is not None), default=None)
 
 
 def explicit_parallel(settings: dict[str, Any]) -> int | None:
@@ -570,10 +742,7 @@ def run_arm(
         gpu = env.gpu_mem()
         if gpu is not None:
             result.gpu_free_gib = gpu.vram_free_gib
-        if opts.generate:
-            _measure_speed(env, port, opts, result)
-        if opts.fill_pct and result.error is None:
-            _measure_fill(env, info, port, opts, result)
+        _measure_modes(env, info, port, opts, result)
         result.ok = result.error is None
         return result
     finally:

@@ -13,6 +13,7 @@ from pathlib import Path
 from llamactl.cli_common import (
     CliError,
     add_budget_args,
+    add_filler_arg,
     add_model_args,
     build_tools,
     live_budget,
@@ -23,6 +24,7 @@ from llamactl.cli_common import (
 )
 from llamactl.core import results as results_store
 from llamactl.core import sweep as sw
+from llamactl.core.filler import CodeFiller
 from llamactl.core.project import Projector
 
 
@@ -49,6 +51,12 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
                        help="after load, fill PCT%% of the granted context and re-measure "
                             "VRAM/GTT and speed at that depth (slow for big contexts)")
         p.add_argument("--fill-timeout", type=float, default=3600.0, metavar="S")
+        add_filler_arg(p, "with --fill, what fills the context; code asks to return a "
+                          "named function from it with one change (an agent-like edit)")
+        p.add_argument("--thinking", choices=sw.THINKING_CHOICES,
+                       help="send chat_template_kwargs.enable_thinking on the speed and fill "
+                            "requests; both measures off, then on, without a relaunch "
+                            "(default: send nothing, the server's own reasoning setting)")
         p.add_argument("--json", type=Path, metavar="PATH", help="also write results as JSON")
         p.add_argument("--no-save", action="store_true", help="don't write results/")
         p.set_defaults(repo_root=repo_root, func=run)
@@ -110,6 +118,20 @@ def concurrent_note(c: sw.ConcurrentReport) -> str:
             f"pp mean {_f(c.pp_mean, '.0f')}")
 
 
+def thinking_line(t: sw.ThinkingRun) -> str:
+    """One thinking mode: speed sample, then fill, each with the reasoning length."""
+    line = (f"{'':>12} thinking {t.mode}: pp {_f(t.prompt_tps, '.0f')} t/s · "
+            f"tg {_f(t.gen_tps, '.1f')} t/s · draft {t.draft or '-'} · "
+            f"reasoning {_f(t.reasoning_chars, 'd')} chars")
+    if t.fill_error:
+        line += f" | fill: {t.fill_error}"
+    elif t.fill_tokens is not None:
+        line += (f" | fill: pp {_f(t.fill_pp_tps, '.0f')} t/s · tg {_f(t.fill_tg_tps, '.1f')} "
+                 f"t/s · draft {t.fill_draft or '-'} · reasoning "
+                 f"{_f(t.fill_reasoning_chars, 'd')} chars")
+    return line
+
+
 def format_row(r: sw.ArmResult) -> str:
     ctx = r.granted_ctx if r.granted_ctx is not None else r.requested_ctx
     cells = (f"{r.label:>12}{r.slots or '-':>6}{_f(ctx, 'd') if ctx else '-':>9}{_f(r.load_s, '.0f'):>8}"
@@ -143,9 +165,15 @@ def format_row(r: sw.ArmResult) -> str:
                     else f" ({r.fill_vram_gib - r.vram_gib:+.2f})")
             cells += (f"\n{'':>12} at {r.fill_tokens} tokens: VRAM "
                       f"{_f(r.fill_vram_gib, '.2f')}{grow} GTT {_f(r.fill_gtt_gib, '.2f')} · "
-                      f"pp {_f(r.fill_pp_tps, '.0f')} t/s · tg {_f(r.fill_tg_tps, '.1f')} t/s")
+                      f"pp {_f(r.fill_pp_tps, '.0f')} t/s · tg {_f(r.fill_tg_tps, '.1f')} t/s"
+                      + (f" · draft {r.fill_draft}" if r.fill_draft else ""))
             if r.fill_concurrent is not None:
                 cells += f"  ({concurrent_note(r.fill_concurrent)})"
+        if r.fill_edit_function:
+            cells += (f"\n{'':>12} edit task: `{r.fill_edit_function}` ({r.fill_edit_source}), "
+                      f"starts {_f(r.fill_edit_distance_tokens, 'd', '?')} tokens before the end")
+    for t in r.thinking_runs:
+        cells += "\n" + thinking_line(t)
     if r.error:
         cells += "\n" + "\n".join("             | " + ln for ln in r.error.splitlines())
     return cells
@@ -255,13 +283,20 @@ def run(args: argparse.Namespace) -> int:
         budget_gib=budget.gib, min_free_gib=budget.reserve_gib, max_tokens=args.max_tokens,
         prompt_tokens=args.prompt_tokens, generate=not args.no_generate,
         load_timeout_s=args.load_timeout, fill_pct=args.fill, fill_timeout_s=args.fill_timeout,
+        thinking=args.thinking,
     )
     if args.fill is not None and not 0 < args.fill <= 98:
         raise CliError("--fill must be between 0 and 98 (percent of the granted context)")
+    if args.filler != "books" and not args.fill:
+        raise CliError("--filler only applies to --fill (the speed sample has its own prompt)")
     fill_sha = None
+    fill_mismatches: list[int | str] = []
     if args.fill:
-        book_filler = load_filler(args.repo_root)
-        opts.fill_text, fill_sha = book_filler.text, book_filler.sha256
+        text_filler = load_filler(args.repo_root, args.filler)
+        opts.fill_text, fill_sha = text_filler.text, text_filler.sha256
+        fill_mismatches = list(text_filler.mismatches)
+        if isinstance(text_filler, CodeFiller):
+            opts.fill_anchors = text_filler.anchors
 
     stop_when = lambda r: False  # noqa: E731
     if args.sweep_kind == "ctx":
@@ -319,7 +354,9 @@ def run(args: argparse.Namespace) -> int:
 
     meta = {"model": model.id, "backend": backend, "mode": mode, "kind": args.sweep_kind,
             "budget_gib": budget.gib, "reserve_gib": budget.reserve_gib,
-            "fill_pct": args.fill, "filler_sha256": fill_sha}
+            "fill_pct": args.fill, "filler_sha256": fill_sha,
+            "filler_kind": args.filler if args.fill else None,
+            "filler_mismatches": fill_mismatches, "thinking": args.thinking}
     if args.sweep_kind == "slots":
         meta["slot_ctx"] = args.slot_ctx
     if args.json:
