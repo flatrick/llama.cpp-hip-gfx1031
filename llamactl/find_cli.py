@@ -45,7 +45,13 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
     add_model_args(p)
     add_budget_args(p)
     p.add_argument("--ctx", type=int, metavar="N",
-                   help="target context (default: the model's ctx_size, else trained ctx)")
+                   help="target context (default: the model's ctx_size, else trained ctx); "
+                        "with --slots, the context per slot (required then)")
+    p.add_argument("--slots", type=int, metavar="N",
+                   help="find settings for N parallel slots; --write then stores them in "
+                        "[presets.agents-N], not [settings]")
+    p.add_argument("--layout", choices=sw.LAYOUTS, default="split",
+                   help="KV layout with --slots (default: split)")
     p.add_argument("--cache", metavar="TYPE", help="KV cache type for K and V, e.g. q8_0")
     p.add_argument("--fill", type=float, metavar="PCT",
                    help="confirm each arm after filling PCT%% of the context (slow, safest)")
@@ -79,6 +85,25 @@ def write_settings(path: Path, backends: dict[str, dict[str, Any]], backend: str
     return written
 
 
+def write_preset(path: Path, backends: dict[str, dict[str, Any]], backend: str, name: str,
+                 values: dict[str, Any]) -> list[str]:
+    """Store values in [presets.<name>] (comments preserved). Refuses, writing nothing,
+    when [backends.<backend>] sets one of the keys to another value: it would override
+    the preset at resolution."""
+    conflicts = fd.preset_conflicts(backends, backend, values)
+    if conflicts:
+        raise CliError(f"[backends.{backend}] sets {', '.join(conflicts)}, which would override "
+                       f"[presets.{name}]; move it to [settings] or remove it, then re-run")
+    doc = load_doc(path)
+    written = []
+    for key, value in values.items():
+        lit = value_to_literal(value)
+        set_value(doc, f"presets.{name}", key, lit)
+        written.append(f"[presets.{name}] {key} = {lit}")
+    save_doc(path, doc)
+    return written
+
+
 def run(args: argparse.Namespace) -> int:
     ctx = load_model_context(args, args.repo_root)
     facts = local_model(ctx)
@@ -94,16 +119,25 @@ def run(args: argparse.Namespace) -> int:
     base = dict(ctx.settings)
     if args.cache:
         base["cache_type_k"] = base["cache_type_v"] = args.cache
+    n_slots = args.slots or 1
+    if args.slots is not None:
+        if args.slots < 1:
+            raise CliError("--slots must be at least 1")
+        if not args.ctx:
+            raise CliError("--slots needs --ctx (the context per slot)")
+        base.update({"parallel": args.slots, **sw.layout_keys(args.layout)})
     extra, notes = ((args.extra, [f"+{args.extra:.2f} GiB (--extra)"])
                     if args.extra is not None else projection_margin(base, facts.path))
     usable_mib = (budget.gib - extra) * 1024
-    target = args.ctx or base.get("ctx_size") or facts.ctx_train or 32768
+    target = args.ctx or base.get("ctx_size") or facts.ctx_train or 32768  # per slot
 
     print(f"{ctx.model.id} · {facts.name} · {'MoE' if facts.is_moe else 'dense'} · "
           f"{ctx.backend}/{mode}")
     print(budget.describe())
     if build_label:
         print(f"using registered build {build_label}")
+    if n_slots > 1:
+        print(f"{n_slots} slots × {target} tokens ({args.layout} KV, ctx_size {n_slots * target})")
     for n in notes:
         print(f"  projection margin {n}")
 
@@ -111,7 +145,8 @@ def run(args: argparse.Namespace) -> int:
     n0 = c0 = 0
     try:
         if facts.is_moe:
-            r = min_n_cpu_moe(proj, {**base, "ctx_size": target}, usable_mib, facts.block_count)
+            r = min_n_cpu_moe(proj, {**base, "ctx_size": target * n_slots}, usable_mib,
+                              facts.block_count)
             if r is None:
                 raise CliError(f"ctx {target} does not fit even with all experts on CPU; "
                                "lower --ctx or --reserve")
@@ -122,11 +157,13 @@ def run(args: argparse.Namespace) -> int:
             fits_at = max_ctx(proj, base, usable_mib, ctx_cap=facts.ctx_train or target)
             if fits_at is None:
                 raise CliError("does not fit even at 4096 context")
-            c0 = min(target, fits_at[0]) if args.ctx else fits_at[0]
-            if args.ctx and args.ctx > fits_at[0]:
+            fits = fits_at[0] // n_slots  # per slot
+            c0 = min(target, fits) if args.ctx else fits
+            if args.ctx and args.ctx > fits:
                 print(f"\nrequested ctx {args.ctx} is projected not to fit; "
-                      f"largest is {fits_at[0]}")
-            print(f"\n1. plan: largest projected context {fits_at[0]} → start at {c0}")
+                      f"largest is {fits}{' per slot' if n_slots > 1 else ''}")
+            print(f"\n1. plan: largest projected context {fits}"
+                  f"{' per slot' if n_slots > 1 else ''} → start at {c0}")
     except ProjectionError as exc:
         raise CliError(f"llama-fit-params failed: {exc}") from exc
 
@@ -156,18 +193,21 @@ def run(args: argparse.Namespace) -> int:
     print(HEADER)
     try:
         if facts.is_moe:
-            res = fd.search_moe(n0, facts.block_count, verify, ctx=target)
+            res = fd.search_moe(n0, facts.block_count, verify, ctx=target * n_slots)
             keys: tuple[str, ...] = ("ctx_size", "n_cpu_moe")
         else:
-            res = fd.search_dense(c0, verify)
+            res = fd.search_dense(c0, verify, slots=n_slots)
             keys = ("ctx_size",)
     except sw.SweepError as exc:
         raise CliError(str(exc)) from exc
     if args.cache:
         keys += ("cache_type_k", "cache_type_v")
+    if args.slots is not None:
+        keys += ("parallel", "kv_unified", "no_kv_unified")
 
     payload: dict[str, Any] = {"backend": ctx.backend, "mode": mode, "build": build_label,
-                               "target_ctx": target,
+                               "target_ctx": target, "slots": n_slots,
+                               "layout": args.layout if args.slots is not None else None,
                                "budget_gib": budget.gib, "reserve_gib": budget.reserve_gib,
                                "margin_gib": extra, "fill_pct": args.fill, "settings": base,
                                "arms": measured, "winner": None, "bench": []}
@@ -213,7 +253,15 @@ def run(args: argparse.Namespace) -> int:
              if win.fill_tokens else ""))
     if not args.fill:
         print("  (confirmed after load only; add --fill 80 to confirm with a nearly full context)")
-    if args.write:
+    if n_slots > 1:
+        print(f"  tg above is the decode rate of {n_slots} simultaneous requests; step 3 "
+              "times one request")
+    if args.write and args.slots is not None:
+        name = f"agents-{args.slots}"
+        for line in write_preset(ctx.model.path, ctx.model.backends, ctx.backend, name, winner):
+            print(f"  wrote {line}")
+        print(f"  start it with: python run.py --model {ctx.model.id} --preset {name}")
+    elif args.write:
         for line in write_settings(ctx.model.path, ctx.model.backends, ctx.backend, winner):
             print(f"  wrote {line}")
     else:

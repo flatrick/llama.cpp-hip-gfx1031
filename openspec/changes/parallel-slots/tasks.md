@@ -34,9 +34,9 @@ added the change itself.
 
 ## 6. `--slots` on `sweep moe` and `find`
 
-- [ ] 6.1 `sweep moe --slots N --layout split|unified`: arms are slot arms (`parallel`, layout key, `ctx_size = N × --ctx-size`); suggested settings list those keys; test for `--slots 4 --ctx-size 32768 --values 34`
-- [ ] 6.2 `find --slots N --layout …`: launches are slot arms, `search_moe` / the dense search step the per-slot ctx and send the total, verdicts use the per-slot target; `--write` stores the slot keys and tuned keys in `[presets.agents-N]` and refuses (writing nothing, naming the key) when `[backends.<b>]` sets one of them to a different value; tests for both "Find for parallel slots" scenarios with a fake `verify` and a temp TOML, plus `[settings]` unchanged
-- [ ] 6.3 Update `README.md` (`find` and `sweep moe` sections) for `--slots`; verify `python -m llamactl find --help` and `sweep moe --help` show the options
+- [x] 6.1 `sweep moe --slots N --layout split|unified`: arms are slot arms (`parallel`, layout key, `ctx_size = N × --ctx-size`); suggested settings list those keys; test for `--slots 4 --ctx-size 32768 --values 34`
+- [x] 6.2 `find --slots N --layout …`: launches are slot arms, `search_moe` / the dense search step the per-slot ctx and send the total, verdicts use the per-slot target; `--write` stores the slot keys and tuned keys in `[presets.agents-N]` and refuses (writing nothing, naming the key) when `[backends.<b>]` sets one of them to a different value; tests for both "Find for parallel slots" scenarios with a fake `verify` and a temp TOML, plus `[settings]` unchanged
+- [x] 6.3 Update `README.md` (`find` and `sweep moe` sections) for `--slots`; verify `python -m llamactl find --help` and `sweep moe --help` show the options
 
 ## 7. Integration on the GPU
 

@@ -56,6 +56,20 @@ def test_dense_none_below_floor() -> None:
     assert res.winner is None and [r.label for r in res.tried] == ["12288", "4096"]
 
 
+def test_dense_with_slots_steps_per_slot_and_launches_the_total() -> None:
+    log: list[str] = []
+    res = fd.search_dense(32768, _verifier(lambda o: o["ctx_size"] <= 100000, log), slots=4)
+    assert log == ["32768", "24576"]  # labels are per slot
+    assert res.winner is not None and res.winner.settings["ctx_size"] == 4 * 24576
+
+
+def test_preset_conflicts_only_for_different_backend_values() -> None:
+    backends = {"rocm": {"n_cpu_moe": 36, "cache_type_k": "q8_0"}}
+    vals = {"n_cpu_moe": 34, "cache_type_k": "q8_0", "parallel": 4}
+    assert fd.preset_conflicts(backends, "rocm", vals) == ["n_cpu_moe"]
+    assert fd.preset_conflicts(backends, "vulkan", vals) == []
+
+
 def test_target_section_follows_backend_override() -> None:
     backends = {"rocm": {"ctx_size": 131072, "cache_type_k": "q8_0"}}
     assert fd.target_section(backends, "rocm", "ctx_size") == "backends.rocm"

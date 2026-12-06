@@ -90,9 +90,9 @@ class Server:
 
 
 def _setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, budget_gib: float,
-           extra: dict[str, Any] | None = None) -> tuple[Path, Server]:
+           extra: dict[str, Any] | None = None, toml: str = MODEL_TOML) -> tuple[Path, Server]:
     cfg_path = tmp_path / "m.toml"
-    cfg_path.write_text(MODEL_TOML)
+    cfg_path.write_text(toml)
     model = load_model(cfg_path)
     gguf = tmp_path / "m.gguf"
     gguf.write_bytes(b"GGUF")
@@ -122,7 +122,7 @@ def _args(tmp_path: Path, **kw: Any) -> argparse.Namespace:
     base = dict(model="m", backend=None, preset=None, set=[], reserve=None, budget=None,
                 ctx=None, cache=None, fill=None, extra=None, no_bench=False, depths=None,
                 write=False, mode="native", image=None, binary=None, build=None, load_timeout=30.0,
-                no_save=False, repo_root=tmp_path)
+                no_save=False, repo_root=tmp_path, slots=None, layout="split")
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -197,3 +197,48 @@ def test_write_settings_respects_backend_override(tmp_path) -> None:
     assert lines == ["[settings] ctx_size = 131072", '[backends.rocm] cache_type_k = "f16"']
     m2 = load_model(p)
     assert m2.settings["ctx_size"] == 131072 and m2.backends["rocm"]["cache_type_k"] == "f16"
+
+
+def test_find_for_four_agents_writes_a_preset(monkeypatch, tmp_path, capsys) -> None:
+    # 4 slots × 16384 = ctx_size 65536, the same total as the single-slot case above:
+    # projection picks n=30, real VRAM says 31
+    cfg_path, server = _setup(monkeypatch, tmp_path, 8.7)
+    assert find_cli.run(_args(tmp_path, slots=4, ctx=16384, write=True, no_bench=True)) == 0
+    out = capsys.readouterr().out
+    for s in server.launched:
+        assert (s["parallel"], s["ctx_size"], s["no_kv_unified"]) == (4, 65536, True)
+        assert s["kv_unified"] is False
+    m2 = load_model(cfg_path)
+    preset = m2.presets["agents-4"]
+    assert preset["parallel"] == 4 and preset["no_kv_unified"] is True
+    assert preset["ctx_size"] == 65536 and preset["n_cpu_moe"] == 31
+    assert m2.settings["ctx_size"] == 65536 and m2.settings["n_cpu_moe"] == 30  # unchanged
+    assert "parallel" not in m2.settings
+    assert "--preset agents-4" in out
+    doc = json.loads(next((tmp_path / "results" / "m").glob("*-find.json")).read_text())
+    assert doc["slots"] == 4 and doc["layout"] == "split" and doc["target_ctx"] == 16384
+
+
+def test_find_slots_refuses_when_backend_overrides_the_preset(monkeypatch, tmp_path) -> None:
+    # the appended line lands under [backends.rocm]
+    cfg_path, _ = _setup(monkeypatch, tmp_path, 8.7, toml=MODEL_TOML + "n_cpu_moe = 36\n")
+    before = cfg_path.read_text()
+    with pytest.raises(find_cli.CliError, match=r"\[backends.rocm\] sets n_cpu_moe"):
+        find_cli.run(_args(tmp_path, slots=4, ctx=16384, write=True, no_bench=True))
+    assert cfg_path.read_text() == before  # nothing written
+
+
+def test_find_slots_needs_ctx(monkeypatch, tmp_path) -> None:
+    _setup(monkeypatch, tmp_path, 8.7)
+    with pytest.raises(find_cli.CliError, match="--ctx"):
+        find_cli.run(_args(tmp_path, slots=4))
+
+
+def test_write_preset_equal_backend_value_is_no_conflict(tmp_path) -> None:
+    p = tmp_path / "m.toml"
+    p.write_text(MODEL_TOML)
+    model = load_model(p)
+    lines = find_cli.write_preset(p, model.backends, "rocm", "agents-4",
+                                  {"parallel": 4, "cache_type_k": "q8_0"})
+    assert lines == ["[presets.agents-4] parallel = 4", '[presets.agents-4] cache_type_k = "q8_0"']
+    assert "# keep this comment" in p.read_text()

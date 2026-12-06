@@ -158,6 +158,8 @@ python -m llamactl sweep ctx MODEL --values 16384 32768 65536 131072
 
 # MoE: smallest n_cpu_moe that fits (high → low, stops at the first bad arm)
 python -m llamactl sweep moe MODEL --ctx-size 65536 --values 36 33 30 27 24
+# ... with 4 parallel slots of 32k each (--ctx-size is per slot with --slots)
+python -m llamactl sweep moe MODEL --slots 4 --ctx-size 32768 --values 36 34 32
 
 # Let llama.cpp's --fit size ctx / layers / MoE split and report what it chose
 python -m llamactl sweep fit MODEL --fit-target 1536 --fit-ctx 32768
@@ -302,6 +304,7 @@ launching the server and names the missing URLs.
 python -m llamactl find MODEL                     # target = the model's ctx_size
 python -m llamactl find MODEL --ctx 131072 --fill 80
 python -m llamactl find MODEL --ctx 65536 --cache q8_0 --write
+python -m llamactl find MODEL --slots 4 --ctx 32768 --write   # 4 agents × 32k each
 ```
 
 1. **plan**: `llama-fit-params` picks the candidate against the live budget.
@@ -322,6 +325,18 @@ python -m llamactl find MODEL --ctx 65536 --cache q8_0 --write
    `--cache`). `--write` stores them in `configs/models/<id>.toml`, keeping
    comments, in the section where each key takes effect: `[backends.<backend>]`
    if it already sets that key, else `[settings]`.
+
+**`--slots N`** searches for N parallel slots (several agents on one server).
+`--ctx` is then the context **per slot** and required; every launch sets
+`parallel = N`, `ctx_size = N × ctx` and the KV layout (`--layout split`, the
+default, or `unified`; see `sweep slots`). Each confirm launch sends N
+simultaneous requests, so its `tg` is the decode rate of all N; step 3 still
+times one request (bench under load on all slots is a later change).
+`--write` stores the result in **`[presets.agents-N]`** (`parallel`, the layout
+keys, `ctx_size`, `n_cpu_moe`), so the single-user `[settings]` stay as they
+are; start it with `python run.py --model MODEL --preset agents-N`. Presets
+sit below `[backends.<backend>]` when settings resolve, so if that section sets
+one of these keys to another value, `--write` writes nothing and names the key.
 
 Measured on b13022, Qwen3.6-35B-A3B-MTP at 64k with a 1.5 GiB reserve, in about
 4.5 minutes:

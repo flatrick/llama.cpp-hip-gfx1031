@@ -70,14 +70,15 @@ def search_moe(n0: int, max_n: int, verify: Verify, *, ctx: int,
 
 
 def search_dense(c0: int, verify: Verify, *, step: int = 8192, floor: int = 4096,
-                 tries: int = 3) -> SearchResult:
-    """Largest context ≤ c0 that measures ok, stepping down from the projection."""
+                 tries: int = 3, slots: int = 1) -> SearchResult:
+    """Largest context ≤ c0 that measures ok, stepping down from the projection.
+    With `slots` > 1, c is the context per slot and each launch gets slots × c."""
     tried: list[ArmResult] = []
     c = c0
     for _ in range(tries + 1):
         if c < floor:
             break
-        r = verify(str(c), {"ctx_size": c})
+        r = verify(str(c), {"ctx_size": c * slots})
         tried.append(r)
         if good(r):
             return SearchResult(r, tried)
@@ -88,6 +89,14 @@ def search_dense(c0: int, verify: Verify, *, step: int = 8192, floor: int = 4096
 def winner_settings(r: ArmResult, keys: tuple[str, ...]) -> dict[str, Any]:
     """The tuned keys of the winning arm (what --write stores)."""
     return {k: r.settings[k] for k in keys if k in r.settings}
+
+
+def preset_conflicts(model_backends: dict[str, dict[str, Any]], backend: str,
+                     values: dict[str, Any]) -> list[str]:
+    """Keys the backend section sets to a different value: settings resolve as
+    [settings] → preset → [backends.<b>], so those would override the preset."""
+    section = model_backends.get(backend, {})
+    return [k for k, v in values.items() if k in section and section[k] != v]
 
 
 def target_section(model_backends: dict[str, dict[str, Any]], backend: str, key: str) -> str:

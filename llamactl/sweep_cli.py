@@ -67,6 +67,11 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
                      help="also measure --cpu-moe (all experts on CPU) first")
     moe.add_argument("--keep-going", action="store_true",
                      help="don't stop at the first arm that is over budget / spills")
+    moe.add_argument("--slots", type=int, metavar="N",
+                     help="measure every arm with N parallel slots; --ctx-size is then the "
+                          "context per slot (ctx_size = N × it)")
+    moe.add_argument("--layout", choices=sw.LAYOUTS, default="split",
+                     help="KV layout with --slots (default: split)")
 
     slots = kinds.add_parser(
         "slots", help="N parallel slots × C context each: split vs unified KV, concurrent speed")
@@ -174,6 +179,14 @@ def _print_moe_summary(results: list[sw.ArmResult], model_id: str) -> None:
         return
     print(f"\nsmallest n_cpu_moe inside budget: {best.label}  "
           f"({_f(best.vram_gib, '.2f')} GiB VRAM, {_f(best.gen_tps, '.1f')} tok/s)")
+    n = sw.explicit_parallel(best.settings) or 1
+    if n > 1:
+        print(f"persist it in configs/models/{model_id}.toml [presets.agents-{n}] "
+              f"(start with run.py --preset agents-{n}):")
+        print(f"  n_cpu_moe = {best.label}")
+        for line in sw.slot_settings_lines(best.settings):
+            print(f"  {line}")
+        return
     print(f"persist it in configs/models/{model_id}.toml [settings]:")
     print(f"  n_cpu_moe = {best.label}")
     if best.requested_ctx:
@@ -205,6 +218,17 @@ def _print_fit_summary(results: list[sw.ArmResult], model_id: str, fit_target: i
 
 
 # ── Entry ─────────────────────────────────────────────────────────────────────
+
+def moe_slot_keys(args: argparse.Namespace) -> dict[str, object] | None:
+    """--slots on sweep moe: slot overrides for every arm, or None without --slots."""
+    if args.slots is None:
+        return None
+    if args.slots < 1:
+        raise CliError("--slots must be at least 1")
+    if not args.ctx_size:
+        raise CliError("--slots needs --ctx-size (the context per slot)")
+    return sw.slot_overrides(args.slots, args.ctx_size, args.layout)
+
 
 def slot_counts(args: argparse.Namespace, default: int) -> list[int]:
     """--slots, else the global config's slots; validated with --slot-ctx."""
@@ -243,7 +267,7 @@ def run(args: argparse.Namespace) -> int:
     if args.sweep_kind == "ctx":
         arms = sw.ctx_arms(args.values)
     elif args.sweep_kind == "moe":
-        arms = sw.moe_arms(args.values, args.ctx_size, args.floor)
+        arms = sw.moe_arms(args.values, args.ctx_size, args.floor, moe_slot_keys(args))
         if not args.keep_going:
             stop_when = sw.moe_should_stop
     elif args.sweep_kind == "slots":

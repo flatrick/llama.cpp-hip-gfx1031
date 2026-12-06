@@ -474,6 +474,35 @@ def test_sweep_slots_rejects_bad_values() -> None:
         _sweep_args("--slots", "4")  # --slot-ctx is required
 
 
+def _moe_args(*argv: str) -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    sweep_cli.add_parser(parser.add_subparsers(), Path("."))
+    return parser.parse_args(["sweep", "moe", "m", *argv])
+
+
+def test_moe_sweep_for_four_agents(capsys: pytest.CaptureFixture[str]) -> None:
+    args = _moe_args("--slots", "4", "--ctx-size", "32768", "--values", "34")
+    [arm] = sw.moe_arms(args.values, args.ctx_size, args.floor, sweep_cli.moe_slot_keys(args))
+    fake = FakeEnv(lambda s: {"vram": 8.0, "granted": 32768})
+    [r] = sw.run_arms(fake.env(), {"parallel": 1, "ctx_size": 130048}, [arm], 8080, _opts())
+    launched = fake.launched[0]
+    assert (launched["parallel"], launched["ctx_size"], launched["n_cpu_moe"]) == (4, 131072, 34)
+    assert launched["no_kv_unified"] is True and "--no-kv-unified" in to_argv(launched)
+    assert r.verdict == "ok" and r.target_ctx == 32768
+    sweep_cli._print_moe_summary([r], "m")
+    out = capsys.readouterr().out
+    assert "[presets.agents-4]" in out
+    for line in ("n_cpu_moe = 34", "parallel = 4", "no_kv_unified = true", "ctx_size = 131072"):
+        assert f"  {line}\n" in out
+    assert "kv_unified = false" not in out
+
+
+def test_moe_slots_needs_ctx_size() -> None:
+    with pytest.raises(CliError, match="--ctx-size"):
+        sweep_cli.moe_slot_keys(_moe_args("--slots", "4"))
+    assert sweep_cli.moe_slot_keys(_moe_args("--ctx-size", "65536")) is None
+
+
 def test_server_dying_during_load_is_a_fail_with_log_tail() -> None:
     fake = FakeEnv(lambda s: {"dies": True, "log": LOAD_LOG + "ggml_cuda: out of memory\n"})
     [r] = sw.run_arms(fake.env(), {}, sw.ctx_arms([65536]), 8080, _opts())

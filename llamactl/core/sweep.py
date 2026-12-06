@@ -710,14 +710,29 @@ def slot_arms(slots: Sequence[int], slot_ctx: int, layouts: Sequence[str]) -> li
 
 # ── moe sweep ─────────────────────────────────────────────────────────────────
 
-def moe_arms(values: Sequence[int], ctx_size: int | None, floor: bool) -> list[Arm]:
-    extra = {"ctx_size": ctx_size} if ctx_size else {}
+def moe_arms(values: Sequence[int], ctx_size: int | None, floor: bool,
+             slots: dict[str, Any] | None = None) -> list[Arm]:
+    """`slots`: slot_overrides(...) to measure every arm with N parallel slots; it
+    carries the total ctx_size, so `ctx_size` is ignored then."""
+    extra = dict(slots) if slots else ({"ctx_size": ctx_size} if ctx_size else {})
     arms: list[Arm] = []
     if floor:
         arms.append(Arm("cpu-moe", {**extra, "cpu_moe": True}, drop=("n_cpu_moe",)))
     arms += [Arm(str(n), {**extra, "n_cpu_moe": n}, drop=("cpu_moe",))
              for n in sorted(values, reverse=True)]
     return arms
+
+
+def slot_settings_lines(settings: dict[str, Any]) -> list[str]:
+    """The slot keys worth persisting: parallel, the layout flag that is on, ctx_size."""
+    lines = []
+    for key in ("parallel", "kv_unified", "no_kv_unified", "ctx_size"):
+        v = settings.get(key)
+        if v is True:
+            lines.append(f"{key} = true")
+        elif isinstance(v, int) and not isinstance(v, bool):
+            lines.append(f"{key} = {v}")
+    return lines
 
 
 def best_moe(results: Sequence[ArmResult]) -> ArmResult | None:
