@@ -191,7 +191,17 @@ than split, most of it in the MTP draft context.
 
 `llama-fit-params` (what `plan` runs) accepts `-np` but has no `--kv-unified`
 flag, so `plan` cannot project the unified layout; real launches (`sweep`,
-`find`) measure it.
+`find`) measure it. It does project the recurrent state per slot: at
+`ctx_size = 65536` its context column is 918 MiB at `-np 1` (850 KV + 68
+recurrent) and 1107 MiB at `-np 4`, +189 MiB against the +204 MiB the server
+allocates. Evidence: `results/qwen4-35b-a3b-mtp/20261206T172600Z-fit-params-np1.log`
+and `…-np4.log`, from
+
+```bash
+llama-fit-params -m <the model's first GGUF shard> --ctx-size 65536 --n-cpu-moe 34 \
+  --cache-type-k q8_0 --cache-type-v q8_0 --flash-attn on --batch-size 1024 \
+  --ubatch-size 256 --parallel 4 -fit off -lv 4      # and --parallel 1
+```
 
 Evidence: `results/qwen4-35b-a3b-mtp/20261206T155710Z-sweep-ctx.json`,
 `…155730Z…`, `…155748Z…` (VRAM, KV buffers, context per slot). The recurrent

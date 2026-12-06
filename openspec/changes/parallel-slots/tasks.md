@@ -42,7 +42,7 @@ added the change itself.
 
 - [x] 7.1 Check `llamactl machine`, then run `python -m llamactl sweep slots qwen4-35b-a3b-mtp --slot-ctx 32768` and confirm: four requests overlap (server log shows four slots processing), MTP drafts under load (draft counts present), `predicted_n == max_tokens` for every request (`ignore_eos` honoured on chat completions), the slot count came from `/props` `total_slots` (or note the fallback), split vs unified VRAM differ as in the probe, no false `clamped`; commit the results JSON (force-add)
   - Done 2026-12-06: `results/qwen4-35b-a3b-mtp/20261206T172053Z-sweep-slots.json` and `…172435Z…` (the first lacks stored `target_ctx`/`clamped`, fixed in `196eaf9`). Slots 0–3 overlap in the server log; 640 = 4 × 160 tokens; `/props` has `total_slots` (checked with `python run.py --model qwen4-35b-a3b-mtp --set parallel=4 --ctx-size 16384`, then `curl :8080/props`: `total_slots = 4`, `n_ctx = 4096`)
-- [ ] 7.2 Run `llama-fit-params` for `qwen4-35b-a3b-mtp` at `-np 1` and `-np 4` (same memory settings) and record in `docs/tuning-guide.md` whether the projection includes the per-slot RS buffer, with the exact commands
+- [x] 7.2 Run `llama-fit-params` for `qwen4-35b-a3b-mtp` at `-np 1` and `-np 4` (same memory settings) and record in `docs/tuning-guide.md` whether the projection includes the per-slot RS buffer, with the exact commands
 
 ## Workflow follow-up
 
