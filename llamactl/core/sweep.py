@@ -46,6 +46,7 @@ from llamactl.core.lifecycle import (
     _is_pid_alive,
     launch_container,
     launch_native,
+    log_tail,
     resolve_image,
     stop_server,
 )
@@ -55,6 +56,7 @@ from llamactl.core.runtime import _default_runner, container_state, find_runtime
 from llamactl.core.serverapi import (  # filler_prompt: the speed sample's prompt
     REQUEST_ERRORS,
     filler_prompt,
+    granted_ctx,
     http_json,
     parse_timings,
     text_prefix,
@@ -287,25 +289,6 @@ class SweepOptions:
     fill_text: str | None = None        # what to fill with: the book filler (core/filler.py)
 
 
-def _tail(text: str, n: int = 12) -> str:
-    lines = [ln for ln in text.splitlines() if ln.strip()]
-    return "\n".join(lines[-n:])
-
-
-def _granted_ctx(env: SweepEnv, port: int) -> int | None:
-    try:
-        props = env.http(f"http://127.0.0.1:{port}/props", None, 10)
-    except REQUEST_ERRORS:
-        return None
-    if not isinstance(props, dict):
-        return None
-    dgs = props.get("default_generation_settings")
-    if isinstance(dgs, dict) and isinstance(dgs.get("n_ctx"), int):
-        return dgs["n_ctx"]
-    n_ctx = props.get("n_ctx")
-    return n_ctx if isinstance(n_ctx, int) else None
-
-
 def _measure_speed(env: SweepEnv, port: int, opts: SweepOptions, result: ArmResult) -> None:
     prompt = filler_prompt(opts.prompt_tokens)
     content = (prompt + "\n\n" + CODE_PROMPT) if prompt else CODE_PROMPT
@@ -404,7 +387,7 @@ def run_arm(
             if not env.alive(info):
                 log = env.logs(info)
                 result.facts = parse_load_log(log)
-                result.error = "server exited during load:\n" + _tail(log)
+                result.error = "server exited during load:\n" + log_tail(log)
                 result.verdict = "fail"
                 return result
             if env.clock() - t0 > opts.load_timeout_s:
@@ -413,7 +396,7 @@ def run_arm(
                 return result
             env.sleep(opts.poll_s)
         result.load_s = env.clock() - t0
-        result.granted_ctx = _granted_ctx(env, port)
+        result.granted_ctx = granted_ctx(env.http, port)
         result.facts = parse_load_log(env.logs(info))
         snap = env.vram(info)
         if snap is not None:

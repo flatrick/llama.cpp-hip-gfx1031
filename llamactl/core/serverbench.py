@@ -31,8 +31,15 @@ from typing import Any
 
 from llamactl.core import sweep as sw
 from llamactl.core.filler import Filler, take
-from llamactl.core.lifecycle import ServerInfo, ServerState
-from llamactl.core.serverapi import REQUEST_ERRORS, Timings, count_tokens, parse_timings, tokenize
+from llamactl.core.lifecycle import ServerInfo, ServerState, log_tail
+from llamactl.core.serverapi import (
+    REQUEST_ERRORS,
+    Timings,
+    count_tokens,
+    granted_ctx,
+    parse_timings,
+    tokenize,
+)
 
 N_PROMPT = 512
 N_GEN = 128
@@ -228,7 +235,7 @@ def _wait_ready(env: sw.SweepEnv, info: ServerInfo, port: int, t0: float,
         if env.health(port) == ServerState.READY:
             return None
         if not env.alive(info):
-            return "server exited during load:\n" + sw._tail(env.logs(info))
+            return "server exited during load:\n" + log_tail(env.logs(info))
         if env.clock() - t0 > opts.load_timeout_s:
             return f"not ready after {opts.load_timeout_s:.0f}s"
         env.sleep(opts.poll_s)
@@ -326,7 +333,7 @@ def run_variant(env: sw.SweepEnv, base: dict[str, Any], variant: Variant, port: 
             vr.error = err
             return vr
         vr.load_s = env.clock() - t0
-        vr.granted_ctx = sw._granted_ctx(env, port)
+        vr.granted_ctx = granted_ctx(env.http, port)
         if opts.depths:
             depths = sorted(set(opts.depths))
         elif vr.granted_ctx:

@@ -73,3 +73,30 @@ def test_text_prefix_without_tokenizer_undershoots() -> None:
     out = sa.text_prefix(down, 8080, text, 1000)
     assert len(out) == int(1000 * sa.PESSIMISTIC_CHARS_PER_TOKEN)
     assert sa.text_prefix(down, 8080, text, 0) == ""
+
+
+def _props(resp: Any) -> sa.HttpFn:
+    def http(url: str, payload: Any, timeout: float) -> Any:
+        assert url == "http://127.0.0.1:8080/props" and payload is None
+        if isinstance(resp, Exception):
+            raise resp
+        return resp
+    return http
+
+
+def test_granted_ctx_nested_default_generation_settings() -> None:
+    # b13022 shape: the granted size sits under default_generation_settings
+    resp = {"default_generation_settings": {"n_ctx": 32768}, "n_ctx": 262144}
+    assert sa.granted_ctx(_props(resp), 8080) == 32768
+
+
+def test_granted_ctx_top_level_fallback() -> None:
+    assert sa.granted_ctx(_props({"n_ctx": 16384}), 8080) == 16384
+    assert sa.granted_ctx(_props({"default_generation_settings": {}, "n_ctx": 8192}),
+                          8080) == 8192
+
+
+def test_granted_ctx_unknown_is_none() -> None:
+    assert sa.granted_ctx(_props(OSError("connection refused")), 8080) is None
+    assert sa.granted_ctx(_props({"model": "x"}), 8080) is None
+    assert sa.granted_ctx(_props(["not", "a", "dict"]), 8080) is None

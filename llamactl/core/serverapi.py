@@ -3,6 +3,8 @@
 - `http_json`: one JSON request.
 - `tokenize` / `count_tokens`: the server's own tokenizer (`/tokenize`), so a
   prompt is sized in the model's tokens, not estimated.
+- `granted_ctx`: the context the server actually runs (`/props`), which can be
+  smaller than requested.
 - `parse_timings`: the `timings` object llama-server returns with every
   completion (`prompt_n` = prompt tokens actually processed, `cache_n` = prompt
   tokens reused from the prompt cache, draft counts for speculative decoding).
@@ -50,6 +52,22 @@ def tokenize(http: HttpFn, port: int, text: str, timeout: float = 60) -> list[in
 def count_tokens(http: HttpFn, port: int, text: str) -> int | None:
     toks = tokenize(http, port, text)
     return None if toks is None else len(toks)
+
+
+def granted_ctx(http: HttpFn, port: int) -> int | None:
+    """The context size the server granted, from `/props`
+    (`default_generation_settings.n_ctx`, else a top-level `n_ctx`), or None."""
+    try:
+        props = http(f"http://127.0.0.1:{port}/props", None, 10)
+    except REQUEST_ERRORS:
+        return None
+    if not isinstance(props, dict):
+        return None
+    dgs = props.get("default_generation_settings")
+    if isinstance(dgs, dict) and isinstance(dgs.get("n_ctx"), int):
+        return dgs["n_ctx"]
+    n_ctx = props.get("n_ctx")
+    return n_ctx if isinstance(n_ctx, int) else None
 
 
 @dataclass(frozen=True)

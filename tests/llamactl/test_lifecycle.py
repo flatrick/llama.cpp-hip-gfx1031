@@ -444,3 +444,11 @@ def test_find_running_native_from_pidfile(tmp_path, monkeypatch):
     assert info.mode == "native"
     assert info.pid == 77777
     assert info.backend == "vulkan"
+
+
+def test_log_tail_keeps_last_non_blank_lines() -> None:
+    from llamactl.core.lifecycle import log_tail
+    log = "load 1\n\nload 2\n   \nggml_cuda: out of memory\n"
+    assert log_tail(log, 2) == "load 2\nggml_cuda: out of memory"
+    assert log_tail(log) == "load 1\nload 2\nggml_cuda: out of memory"
+    assert log_tail("") == ""
