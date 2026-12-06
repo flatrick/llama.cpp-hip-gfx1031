@@ -33,8 +33,6 @@ import re
 import shutil
 import signal
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -54,6 +52,13 @@ from llamactl.core.lifecycle import (
 from llamactl.core.machine import GpuMem, read_gpu_mem
 from llamactl.core.monitor import VramSnapshot, check_health, read_server_vram_snapshot
 from llamactl.core.runtime import _default_runner, container_state, find_runtime
+from llamactl.core.serverapi import (  # filler_prompt: the speed sample's prompt
+    REQUEST_ERRORS,
+    filler_prompt,
+    http_json,
+    parse_timings,
+)
+from llamactl.core.serverapi import fill_prompt as _sentence_fill_prompt
 
 GIB_KIB = 1024 * 1024
 CTX_UNIT = 65536  # the fitted rate is expressed per 64k tokens
@@ -75,10 +80,6 @@ FIT_BLOCKING_KEYS: tuple[str, ...] = (
 CODE_PROMPT = (
     "Write a Python function `merge_spans(spans)` that merges overlapping "
     "(start, end) integer tuples and returns them sorted. Output only code."
-)
-_FILLER_SENTENCE = (
-    "The archive lists each shipment by date, origin, carrier and weight, "
-    "and notes any delay together with its stated cause. "
 )
 
 
@@ -140,24 +141,6 @@ def parse_load_log(text: str) -> LoadFacts:
     return facts
 
 
-# ── HTTP helpers ──────────────────────────────────────────────────────────────
-
-def _http_json(url: str, payload: dict[str, Any] | None, timeout: float) -> Any:
-    data = None if payload is None else json.dumps(payload).encode()
-    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read())
-
-
-def filler_prompt(approx_tokens: int) -> str:
-    """Neutral text of roughly `approx_tokens` tokens (~1.3 tokens per word)."""
-    if approx_tokens <= 0:
-        return ""
-    words_per_sentence = len(_FILLER_SENTENCE.split())
-    reps = max(1, round(approx_tokens / (words_per_sentence * 1.3)))
-    return _FILLER_SENTENCE * reps
-
-
 # ── Environment (all side effects, injectable for tests) ──────────────────────
 
 @dataclass
@@ -169,7 +152,7 @@ class SweepEnv:
     logs: Callable[[ServerInfo], str]
     vram: Callable[[ServerInfo], VramSnapshot | None]
     gpu_mem: Callable[[], GpuMem | None]
-    http: Callable[[str, dict[str, Any] | None, float], Any] = _http_json
+    http: Callable[[str, dict[str, Any] | None, float], Any] = http_json
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
 
@@ -311,7 +294,7 @@ def _tail(text: str, n: int = 12) -> str:
 def _granted_ctx(env: SweepEnv, port: int) -> int | None:
     try:
         props = env.http(f"http://127.0.0.1:{port}/props", None, 10)
-    except (urllib.error.URLError, OSError, ValueError):
+    except REQUEST_ERRORS:
         return None
     if not isinstance(props, dict):
         return None
@@ -334,40 +317,19 @@ def _measure_speed(env: SweepEnv, port: int, opts: SweepOptions, result: ArmResu
     try:
         resp = env.http(f"http://127.0.0.1:{port}/v1/chat/completions", payload,
                         opts.load_timeout_s)
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except REQUEST_ERRORS as exc:
         result.error = f"request failed: {exc}"
         return
-    t = resp.get("timings") if isinstance(resp, dict) else None
-    if not isinstance(t, dict):
+    t = parse_timings(resp)
+    if t is None:
         return
-    result.prompt_n = t.get("prompt_n")
-    result.prompt_tps = t.get("prompt_per_second")
-    result.gen_tps = t.get("predicted_per_second")
-    dn, da = t.get("draft_n"), t.get("draft_n_accepted")
-    if dn:
-        result.draft = f"{da}/{dn}"
+    result.prompt_n = t.prompt_n
+    result.prompt_tps = t.prompt_per_second
+    result.gen_tps = t.predicted_per_second
+    result.draft = t.draft
 
 
 FILL_SAFETY_TOKENS = 96  # chat template + question; keeps the prompt below the context
-
-
-def _count_tokens(env: SweepEnv, port: int, text: str) -> int | None:
-    try:
-        r = env.http(f"http://127.0.0.1:{port}/tokenize", {"content": text}, 60)
-    except (urllib.error.URLError, OSError, ValueError):
-        return None
-    toks = r.get("tokens") if isinstance(r, dict) else None
-    return len(toks) if isinstance(toks, list) else None
-
-
-def fill_prompt(env: SweepEnv, port: int, target_tokens: int) -> str:
-    """Filler of about `target_tokens` tokens, measured with the server's tokenizer
-    so the prompt can't overshoot the context (which would be an HTTP 400)."""
-    sample = _FILLER_SENTENCE * 20
-    n = _count_tokens(env, port, sample)
-    per_sentence = (n / 20) if n else len(_FILLER_SENTENCE.split()) * 1.6  # pessimistic
-    reps = max(1, int(target_tokens / per_sentence))
-    return _FILLER_SENTENCE * reps
 
 
 def _measure_fill(env: SweepEnv, info: ServerInfo, port: int, opts: SweepOptions,
@@ -379,20 +341,21 @@ def _measure_fill(env: SweepEnv, info: ServerInfo, port: int, opts: SweepOptions
     if target <= 0:
         result.fill_error = "context too small to fill"
         return
-    text = fill_prompt(env, port, target) + "\n\nIn one sentence: what does the archive list?"
+    text = (_sentence_fill_prompt(env.http, port, target)
+            + "\n\nIn one sentence: what does the archive list?")
     payload = {"model": "local", "messages": [{"role": "user", "content": text}],
                "max_tokens": opts.max_tokens, "temperature": 0}
     try:
         resp = env.http(f"http://127.0.0.1:{port}/v1/chat/completions", payload,
                         opts.fill_timeout_s)
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except REQUEST_ERRORS as exc:
         result.fill_error = f"fill request failed: {exc}"
         return
-    t = resp.get("timings") if isinstance(resp, dict) else None
-    if isinstance(t, dict):
-        result.fill_tokens = t.get("prompt_n")
-        result.fill_pp_tps = t.get("prompt_per_second")
-        result.fill_tg_tps = t.get("predicted_per_second")
+    t = parse_timings(resp)
+    if t is not None:
+        result.fill_tokens = t.prompt_n
+        result.fill_pp_tps = t.prompt_per_second
+        result.fill_tg_tps = t.predicted_per_second
     snap = env.vram(info)
     if snap is not None:
         result.fill_vram_gib = snap.by_field.get("drm-memory-vram", 0) / GIB_KIB
