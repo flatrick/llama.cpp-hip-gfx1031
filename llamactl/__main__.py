@@ -5,6 +5,7 @@ Subcommands:
   plan                  instant projection via llama-fit-params (no launch)
   bench                 prefill/generation speed at context depths (llama-bench)
   sweep {ctx,moe,fit}   measured fit/speed sweeps (real launches)
+  find                  plan → confirm with real launches → bench; --write saves it
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def main(argv: list[str] | None = None) -> int:
-    from llamactl import bench_cli, machine_cli, plan_cli, sweep_cli
+    from llamactl import bench_cli, find_cli, machine_cli, plan_cli, sweep_cli
     from llamactl.cli_common import CliError
 
     parser = argparse.ArgumentParser(
@@ -28,6 +29,7 @@ def main(argv: list[str] | None = None) -> int:
     plan_cli.add_parser(sub, REPO_ROOT)
     bench_cli.add_parser(sub, REPO_ROOT)
     sweep_cli.add_parser(sub, REPO_ROOT)
+    find_cli.add_parser(sub, REPO_ROOT)
 
     args = parser.parse_args(argv)
     func = getattr(args, "func", None)

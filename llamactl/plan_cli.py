@@ -63,7 +63,7 @@ def _gib(mib: float) -> float:
     return mib / 1024
 
 
-def _margin(settings: dict[str, Any], gguf: Path) -> tuple[float, list[str]]:
+def projection_margin(settings: dict[str, Any], gguf: Path) -> tuple[float, list[str]]:
     notes: list[str] = []
     margin = 0.0
     if "spec_type" in unprojected(settings) or "model_draft" in unprojected(settings):
@@ -104,7 +104,7 @@ def run(args: argparse.Namespace) -> int:
     if args.extra is not None:
         extra, notes = args.extra, [f"+{args.extra:.2f} GiB margin (--extra)"]
     else:
-        extra, notes = _margin(settings, facts.path)
+        extra, notes = projection_margin(settings, facts.path)
     usable_mib = (budget.gib - extra) * 1024
 
     kind = (f"MoE {facts.expert_count} experts ({facts.expert_used} active)"

@@ -484,7 +484,7 @@ def classify(result: ArmResult, opts: SweepOptions, gtt_floor: float | None) -> 
     return "ok"
 
 
-def _classify_all(results: Sequence[ArmResult], opts: SweepOptions) -> None:
+def classify_all(results: Sequence[ArmResult], opts: SweepOptions) -> None:
     gtts = [r.gtt_gib for r in results if r.ok and r.gtt_gib is not None]
     floor = min(gtts) if gtts else None
     for r in results:
@@ -517,11 +517,11 @@ def run_arms(
     for arm in arms:
         r = run_arm(env, base_settings, arm, port, opts, estimate)
         results.append(r)
-        _classify_all(results, opts)
+        classify_all(results, opts)
         on_result(r)
         if stop_when(r):
             break
-    _classify_all(results, opts)
+    classify_all(results, opts)
     return results
 
 

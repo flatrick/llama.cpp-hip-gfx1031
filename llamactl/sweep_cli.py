@@ -82,7 +82,7 @@ HEADER = (f"{'arm':>12}{'ctx':>9}{'load s':>8}{'VRAM':>7}{'GTT':>6}{'proj':>7}"
           f"{'free':>6}{'pp t/s':>8}{'tg t/s':>8}{'draft':>9}  verdict")
 
 
-def _row(r: sw.ArmResult) -> str:
+def format_row(r: sw.ArmResult) -> str:
     ctx = r.granted_ctx if r.granted_ctx is not None else r.requested_ctx
     cells = (f"{r.label:>12}{_f(ctx, 'd') if ctx else '-':>9}{_f(r.load_s, '.0f'):>8}"
              f"{_f(r.vram_gib, '.2f'):>7}{_f(r.gtt_gib, '.2f'):>6}{_f(r.estimate_gib, '.2f'):>7}"
@@ -224,7 +224,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         results = sw.run_arms(env, base, arms, global_cfg.port, opts,
                               estimate=sw.projection_estimator(projector),
-                              on_result=lambda r: print(_row(r), flush=True),
+                              on_result=lambda r: print(format_row(r), flush=True),
                               stop_when=stop_when)
     except sw.SweepError as exc:
         raise CliError(str(exc)) from exc
