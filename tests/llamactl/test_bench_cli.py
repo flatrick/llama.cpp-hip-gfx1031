@@ -51,7 +51,7 @@ def _args(tmp_path: Path, **kw: Any) -> argparse.Namespace:
     base = dict(model="m", backend=None, preset=None, set=[], depths=None, prompt_tokens=512,
                 gen_tokens=128, reps=None, n_cpu_moe=None, cache=None, binary=None, build=None,
                 no_save=False, repo_root=tmp_path, engine="auto", samplers="greedy",
-                load_timeout=30.0, filler="books")
+                load_timeout=30.0, filler="books", draft=None)
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -223,3 +223,29 @@ def test_code_filler_needs_server_engine(monkeypatch, tmp_path) -> None:
     _setup(monkeypatch, tmp_path, {"ctx_size": 32768}, {})
     with pytest.raises(bench_cli.CliError, match="--filler code needs the server engine"):
         bench_cli.run(_args(tmp_path, filler="code"))
+
+
+# ── draft-length variants ─────────────────────────────────────────────────────
+
+def test_draft_baseline_and_two_lengths(monkeypatch, tmp_path, capsys) -> None:
+    fake = FakeServer()
+    _server_setup(monkeypatch, tmp_path, {"ctx_size": 32768, "spec_type": "draft-mtp",
+                                          "spec_draft_n_max": 2}, fake)
+    assert bench_cli.run(_args(tmp_path, depths=[0], draft=[0, 2, 3])) == 0
+    assert len(fake.launched) == 3
+    assert fake.launched[0]["spec_type"] == "none" and "spec_draft_n_max" not in fake.launched[0]
+    assert [s.get("spec_draft_n_max") for s in fake.launched[1:]] == [2, 3]
+    assert all(s["spec_type"] == "draft-mtp" for s in fake.launched[1:])
+    out = capsys.readouterr().out
+    assert "draft=0" in out and "draft=2" in out and "draft=3" in out
+    doc = json.loads(next((tmp_path / "results" / "m").glob("*-bench.json")).read_text())
+    assert [v["label"] for v in doc["variants"]] == ["draft=0", "draft=2", "draft=3"]
+    assert [r["draft_max"] for r in doc["rows"]] == [0, 2, 3]
+
+
+def test_draft_on_model_without_speculation_fails_before_launch(monkeypatch, tmp_path) -> None:
+    fake = FakeServer()
+    _server_setup(monkeypatch, tmp_path, {"ctx_size": 32768}, fake)
+    with pytest.raises(bench_cli.CliError, match=r"--draft.*spec_type"):
+        bench_cli.run(_args(tmp_path, engine="server", draft=[2]))
+    assert fake.launched == []

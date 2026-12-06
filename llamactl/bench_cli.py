@@ -67,6 +67,10 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
                    help="compare several n_cpu_moe values (server engine: one launch each)")
     p.add_argument("--cache", nargs="+", metavar="TYPE",
                    help="compare KV cache types (sets K and V), e.g. --cache f16 q8_0")
+    p.add_argument("--draft", type=int, nargs="+", metavar="N",
+                   help="server engine, speculative models: one launch per MTP draft length "
+                        "(spec_draft_n_max); 0 runs without speculative decoding, the "
+                        "baseline for the MTP gain")
     add_filler_arg(p, "server engine: the text continued at each depth; each row then "
                       "names the source and language at the cut")
     p.add_argument("--binary", help="llama-bench path (default: PATH); the server engine uses "
@@ -119,13 +123,15 @@ def _tps(v: float | None, sd: float | None, reps: int) -> str:
 
 
 def format_server_row(r: sb.DepthRow) -> str:
-    """One row; after the flags, the code source at the cut (code filler)."""
+    """One row; after the flags, the --draft value and the code source at the cut."""
     kv = r.type_k if r.type_k == r.type_v else f"{r.type_k}/{r.type_v}"
     acc = (f"{r.draft} {100 * r.acceptance:.0f}%" if r.draft and r.acceptance is not None
            else "-")
     vram = "-" if r.vram_gib is None else f"{r.vram_gib:.2f}"
     gtt = "-" if r.gtt_gib is None else f"{r.gtt_gib:.2f}"
     notes = list(r.flags)
+    if r.draft_max is not None:
+        notes.append(f"draft={r.draft_max}")
     if r.source:
         notes.append(f"{r.language}: {r.source}")
     line = (f"{r.n_cpu_moe if r.n_cpu_moe is not None else '-':>10}{kv:>7}{r.depth:>8}"
@@ -211,7 +217,7 @@ def _run_server(args: argparse.Namespace, ctx: ModelContext, facts: ModelFacts) 
           "with parallel = 1. The deepest prefill is paid once and takes a while.\n")
     print(SERVER_HEADER)
     try:
-        res = sb.run_server_bench(env, s, sb.variants(args.n_cpu_moe, args.cache),
+        res = sb.run_server_bench(env, s, sb.variants(args.n_cpu_moe, args.cache, args.draft),
                                   ctx.global_cfg.port, opts, text_filler,
                                   on_row=lambda r: print(format_server_row(r), flush=True))
     except sw.SweepError as exc:
@@ -294,10 +300,24 @@ def _run_llama_bench(args: argparse.Namespace, ctx: ModelContext, facts: ModelFa
     return 0
 
 
+def check_draft(settings: dict[str, Any], drafts: list[int]) -> None:
+    """--draft varies the draft length of a speculative model; fail before launch otherwise."""
+    if any(n < 0 for n in drafts):
+        raise CliError("--draft values must be 0 or more")
+    if settings.get("spec_type") in (None, "", "none"):
+        raise CliError("--draft needs a speculative model: the settings have no spec_type "
+                       "(e.g. spec_type = \"draft-mtp\")")
+
+
 def run(args: argparse.Namespace) -> int:
     ctx = load_model_context(args, args.repo_root)
     facts = local_model(ctx)
     engine = bn.select_engine(ctx.settings, args.engine)
+    if args.draft:
+        check_draft(ctx.settings, args.draft)
+        if engine != "server":
+            raise CliError("--draft needs the server engine (llama-bench has no speculative "
+                           "decoding)")
     if engine != "server" and args.filler != "books":
         raise CliError("--filler code needs the server engine (llama-bench uses its own "
                        "prompt); pass --engine server")

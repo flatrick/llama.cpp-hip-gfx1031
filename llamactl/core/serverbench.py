@@ -89,28 +89,46 @@ class Variant:
     label: str
     overrides: dict[str, Any] = field(default_factory=dict)
     drop: tuple[str, ...] = ()
+    draft: int | None = None    # --draft value: spec_draft_n_max, 0 = no speculative decoding
+
+
+def draft_keys(n: int) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """(overrides, dropped keys) for one --draft value. 0 turns speculative decoding
+    off (`spec_type = none`) rather than setting `spec_draft_n_max = 0`, whose
+    behaviour is not documented."""
+    if n == 0:
+        return {"spec_type": "none"}, ("spec_draft_n_max",)
+    return {"spec_draft_n_max": n}, ()
 
 
 def variants(n_cpu_moe: Sequence[int] | None = None,
-             caches: Sequence[str] | None = None) -> list[Variant]:
-    """One launch per value (every combination when both are given), like
-    llama-bench's comma lists. Neither given: one variant with the settings as is."""
+             caches: Sequence[str] | None = None,
+             drafts: Sequence[int] | None = None) -> list[Variant]:
+    """One launch per value (every combination when several are given), like
+    llama-bench's comma lists. None given: one variant with the settings as is."""
     moes: list[int | None] = list(n_cpu_moe) if n_cpu_moe else [None]
     kvs: list[str | None] = list(caches) if caches else [None]
+    dns: list[int | None] = list(drafts) if drafts else [None]
     out: list[Variant] = []
     for n in moes:
         for kv in kvs:
-            ov: dict[str, Any] = {}
-            drop: tuple[str, ...] = ()
-            parts = []
-            if n is not None:
-                ov["n_cpu_moe"] = n
-                drop = ("cpu_moe",)
-                parts.append(f"n_cpu_moe={n}")
-            if kv is not None:
-                ov["cache_type_k"] = ov["cache_type_v"] = kv
-                parts.append(f"kv={kv}")
-            out.append(Variant(" ".join(parts) or "settings", ov, drop))
+            for dn in dns:
+                ov: dict[str, Any] = {}
+                drop: tuple[str, ...] = ()
+                parts = []
+                if n is not None:
+                    ov["n_cpu_moe"] = n
+                    drop += ("cpu_moe",)
+                    parts.append(f"n_cpu_moe={n}")
+                if kv is not None:
+                    ov["cache_type_k"] = ov["cache_type_v"] = kv
+                    parts.append(f"kv={kv}")
+                if dn is not None:
+                    dov, ddrop = draft_keys(dn)
+                    ov.update(dov)
+                    drop += ddrop
+                    parts.append(f"draft={dn}")
+                out.append(Variant(" ".join(parts) or "settings", ov, drop, dn))
     return out
 
 
@@ -166,6 +184,7 @@ class DepthRow:
     rep_cache_n: list[int | None] = field(default_factory=list)
     source: str | None = None        # code filler: source of the last prompt token
     language: str | None = None
+    draft_max: int | None = None     # --draft value of the variant (0 = no MTP)
 
     @property
     def acceptance(self) -> float | None:
@@ -376,7 +395,8 @@ def run_variant(env: sw.SweepEnv, base: dict[str, Any], variant: Variant, port: 
         ends: list[int] = token_cache["ends"]
         tag = _tag(settings)
         for depth in depths:
-            row = DepthRow(variant.label, depth, opts.n_prompt, opts.n_gen, **tag)
+            row = DepthRow(variant.label, depth, opts.n_prompt, opts.n_gen, **tag,
+                           draft_max=variant.draft)
             if vr.granted_ctx and depth + opts.n_prompt + opts.n_gen > vr.granted_ctx:
                 row.error = (f"depth + {opts.n_prompt} + {opts.n_gen} exceeds the granted "
                              f"context {vr.granted_ctx}")

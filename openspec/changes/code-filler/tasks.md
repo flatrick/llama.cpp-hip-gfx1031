@@ -16,7 +16,7 @@ The probe cited by this change is force-added in the commit that adds the change
 
 ## 3. Draft-length variants
 
-- [ ] 3.1 `bench --draft N…` as a variant axis combined with `--n-cpu-moe`/`--cache`; `0` sets `spec_type = none` and drops `spec_draft_n_max`; labels `draft=N`; fail before launch without a speculative `spec_type`; tests for both "Draft-length variants" scenarios
+- [x] 3.1 `bench --draft N…` as a variant axis combined with `--n-cpu-moe`/`--cache`; `0` sets `spec_type = none` and drops `spec_draft_n_max`; labels `draft=N`; fail before launch without a speculative `spec_type`; tests for both "Draft-length variants" scenarios
 
 ## 4. Sweep: code fill and thinking
 

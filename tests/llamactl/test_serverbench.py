@@ -367,3 +367,14 @@ def test_part_at_boundaries_and_wrap() -> None:
 def test_book_rows_have_no_source() -> None:
     res = _run(FakeServer(), sb.ServerBenchOptions(depths=[0]))
     assert res.rows[0].source is None and res.filler_kind == "books"
+
+
+def test_draft_variants_combine_with_offload() -> None:
+    vs = sb.variants([34, 36], None, [0, 2])
+    assert [v.label for v in vs] == ["n_cpu_moe=34 draft=0", "n_cpu_moe=34 draft=2",
+                                     "n_cpu_moe=36 draft=0", "n_cpu_moe=36 draft=2"]
+    base = {"cpu_moe": True, "spec_type": "draft-mtp", "spec_draft_n_max": 3}
+    off = sb.variant_settings(base, vs[0])
+    assert off["spec_type"] == "none" and "spec_draft_n_max" not in off and "cpu_moe" not in off
+    on = sb.variant_settings(base, vs[1])
+    assert on["spec_type"] == "draft-mtp" and on["spec_draft_n_max"] == 2
