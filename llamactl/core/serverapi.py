@@ -54,6 +54,23 @@ def count_tokens(http: HttpFn, port: int, text: str) -> int | None:
     return None if toks is None else len(toks)
 
 
+def server_slots(http: HttpFn, port: int) -> int | None:
+    """How many slots the server runs: `/props` `total_slots`, else the number of
+    entries in `/slots`, or None when neither answers."""
+    try:
+        props = http(f"http://127.0.0.1:{port}/props", None, 10)
+    except REQUEST_ERRORS:
+        props = None
+    n = props.get("total_slots") if isinstance(props, dict) else None
+    if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+        return n
+    try:
+        slots = http(f"http://127.0.0.1:{port}/slots", None, 10)
+    except REQUEST_ERRORS:
+        return None
+    return len(slots) if isinstance(slots, list) and slots else None
+
+
 def granted_ctx(http: HttpFn, port: int) -> int | None:
     """The context size the server granted, from `/props`
     (`default_generation_settings.n_ctx`, else a top-level `n_ctx`), or None."""

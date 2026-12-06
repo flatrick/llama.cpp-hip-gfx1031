@@ -58,6 +58,7 @@ from llamactl.core.serverapi import (  # filler_prompt: the speed sample's promp
     filler_prompt,
     granted_ctx,
     http_json,
+    server_slots,
     parse_timings,
     text_prefix,
 )
@@ -258,7 +259,8 @@ class ArmResult:
     error: str | None = None
     load_s: float | None = None
     requested_ctx: int | None = None
-    granted_ctx: int | None = None
+    granted_ctx: int | None = None      # per slot (/props default_generation_settings.n_ctx)
+    slots: int | None = None            # as the server reports them (/props total_slots, /slots)
     vram_gib: float | None = None       # this server's drm-memory-vram
     gtt_gib: float | None = None        # this server's drm-memory-gtt
     gpu_free_gib: float | None = None   # whole GPU, after load
@@ -281,8 +283,19 @@ class ArmResult:
     def clamped(self) -> bool:
         """The server granted less context than asked. Rounding up (llama.cpp pads
         n_ctx to a multiple of 256) gives at least what was asked, so it is not a clamp."""
-        return (self.requested_ctx is not None and self.granted_ctx is not None
-                and self.granted_ctx < self.requested_ctx)
+        target = self.target_ctx
+        return target is not None and self.granted_ctx is not None and self.granted_ctx < target
+
+    @property
+    def target_ctx(self) -> int | None:
+        """Context each slot should get: ctx_size / slots for a split KV cache,
+        kv_unified_per_slot (else ctx_size) for a unified one. One slot: ctx_size."""
+        if self.requested_ctx is None:
+            return None
+        if self.settings.get("kv_unified") is True:
+            per = self.settings.get("kv_unified_per_slot")
+            return per if isinstance(per, int) and per > 0 else self.requested_ctx
+        return self.requested_ctx // (self.slots or explicit_parallel(self.settings) or 1)
 
     @property
     def fit_skipped(self) -> bool:
@@ -367,6 +380,12 @@ def _measure_fill(env: SweepEnv, info: ServerInfo, port: int, opts: SweepOptions
         result.fill_gtt_gib = snap.by_field.get("drm-memory-gtt", 0) / GIB_KIB
 
 
+def explicit_parallel(settings: dict[str, Any]) -> int | None:
+    """The settings' `parallel` when it names a slot count; None for unset or auto (≤ 0)."""
+    n = settings.get("parallel")
+    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
+
+
 def apply_arm(base: dict[str, Any], arm: Arm) -> dict[str, Any]:
     settings = {k: v for k, v in base.items() if k not in arm.drop}
     settings.update(arm.overrides)
@@ -415,7 +434,13 @@ def run_arm(
             env.sleep(opts.poll_s)
         result.load_s = env.clock() - t0
         result.granted_ctx = granted_ctx(env.http, port)
+        result.slots = server_slots(env.http, port) or explicit_parallel(settings)
         result.facts = parse_load_log(env.logs(info))
+        asked = explicit_parallel(settings)
+        if asked is not None and result.slots is not None and result.slots != asked:
+            result.error = (f"server runs {result.slots} slots, settings ask for "
+                            f"parallel = {asked}")
+            return result
         snap = env.vram(info)
         if snap is not None:
             result.vram_gib = snap.by_field.get("drm-memory-vram", 0) / GIB_KIB
@@ -591,5 +616,6 @@ def results_to_json(results: Sequence[ArmResult], extra: dict[str, Any] | None =
     for r in results:
         d = asdict(r)
         d["clamped"] = r.clamped
+        d["target_ctx"] = r.target_ctx
         rows.append(d)
     return json.dumps({**(extra or {}), "arms": rows}, indent=2, default=str)

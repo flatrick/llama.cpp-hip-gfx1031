@@ -82,19 +82,20 @@ def _f(v: float | None, fmt: str, dash: str = "-") -> str:
     return dash if v is None else format(v, fmt)
 
 
-HEADER = (f"{'arm':>12}{'ctx':>9}{'load s':>8}{'VRAM':>7}{'GTT':>6}{'proj':>7}"
+HEADER = (f"{'arm':>12}{'slots':>6}{'ctx':>9}{'load s':>8}{'VRAM':>7}{'GTT':>6}{'proj':>7}"
           f"{'free':>6}{'pp t/s':>8}{'tg t/s':>8}{'draft':>9}  verdict")
 
 
 def format_row(r: sw.ArmResult) -> str:
     ctx = r.granted_ctx if r.granted_ctx is not None else r.requested_ctx
-    cells = (f"{r.label:>12}{_f(ctx, 'd') if ctx else '-':>9}{_f(r.load_s, '.0f'):>8}"
+    cells = (f"{r.label:>12}{r.slots or '-':>6}{_f(ctx, 'd') if ctx else '-':>9}{_f(r.load_s, '.0f'):>8}"
              f"{_f(r.vram_gib, '.2f'):>7}{_f(r.gtt_gib, '.2f'):>6}{_f(r.estimate_gib, '.2f'):>7}"
              f"{_f(r.gpu_free_gib, '.2f'):>6}{_f(r.prompt_tps, '.0f'):>8}"
              f"{_f(r.gen_tps, '.1f'):>8}{r.draft or '-':>9}  {r.verdict}")
     notes = []
     if r.clamped:
-        notes.append(f"asked {r.requested_ctx}, got {r.granted_ctx}")
+        per = " per slot" if (r.slots or 1) > 1 else ""
+        notes.append(f"asked {r.target_ctx}{per}, got {r.granted_ctx}")
     if r.facts.server_projected_mib is not None:
         notes.append(f"server projected {r.facts.server_projected_mib / 1024:.2f} GiB")
     cpu = r.facts.cpu_model_mib()
@@ -231,7 +232,8 @@ def run(args: argparse.Namespace) -> int:
 
     print(f"{model.id} · {backend}/{mode} · {budget.describe()}")
     print("VRAM/GTT = this server's own allocation; proj = llama-fit-params projection "
-          "(excludes MTP/mmproj); free = whole GPU after load\n")
+          "(excludes MTP/mmproj); free = whole GPU after load;\n"
+          "slots = as the server reports them; ctx = context per slot (/props)\n")
     print(HEADER)
 
     try:

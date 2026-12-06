@@ -201,9 +201,21 @@ class FakeEnv:
                                  self.current.get("gtt", 0.1)) * GIB)
         return VramSnapshot(v + g, {"drm-memory-vram": v, "drm-memory-gtt": g}, {})
 
+    def n_slots(self) -> int:
+        """`slots` from behave, else the launched `parallel`, else 1."""
+        if "slots" in self.current:
+            return self.current["slots"]
+        n = self.launched[-1].get("parallel") if self.launched else None
+        return n if isinstance(n, int) and n > 0 else 1
+
     def http(self, url: str, payload: Any, timeout: float) -> Any:
         if url.endswith("/props"):
-            return {"default_generation_settings": {"n_ctx": self.current["granted"]}}
+            props: dict[str, Any] = {"default_generation_settings": {"n_ctx": self.current["granted"]}}
+            if not self.current.get("no_total_slots"):
+                props["total_slots"] = self.n_slots()
+            return props
+        if url.endswith("/slots"):
+            return [{"id": i, "is_processing": False} for i in range(self.n_slots())]
         if url.endswith("/tokenize"):  # 2 tokens per word in this fake tokenizer
             return {"tokens": [0] * (2 * len(payload["content"].split()))}
         content = payload["messages"][0]["content"]
@@ -253,6 +265,65 @@ def test_round_up_of_ctx_is_not_clamped() -> None:
     [r] = sw.run_arms(fake.env(), {}, sw.ctx_arms([130000]), 8080, _opts())
     assert not r.clamped and r.verdict == "ok"
     assert sw.line_points([r]) == [(130048, pytest.approx(8.0))]
+
+
+def test_auto_parallel_takes_the_servers_slot_count() -> None:
+    fake = FakeEnv(lambda s: {"vram": 8.0, "granted": 65536, "slots": 4})
+    [r] = sw.run_arms(fake.env(), {}, sw.ctx_arms([65536]), 8080, _opts())
+    assert r.slots == 4 and r.ok
+    assert r.target_ctx == 65536 // 4 and not r.clamped
+
+
+def test_slot_count_falls_back_to_slots_endpoint() -> None:
+    fake = FakeEnv(lambda s: {"vram": 8.0, "granted": 16384, "slots": 4, "no_total_slots": True})
+    [r] = sw.run_arms(fake.env(), {"parallel": 4}, sw.ctx_arms([65536]), 8080, _opts())
+    assert r.slots == 4 and r.verdict == "ok"
+
+
+def test_server_running_fewer_slots_than_asked_fails() -> None:
+    fake = FakeEnv(lambda s: {"vram": 8.0, "granted": 32768, "slots": 2})
+    [r] = sw.run_arms(fake.env(), {"parallel": 4}, sw.ctx_arms([65536]), 8080, _opts())
+    assert r.verdict == "fail" and r.error is not None
+    assert "2 slots" in r.error and "parallel = 4" in r.error
+    assert fake.stopped == 1
+
+
+@pytest.mark.parametrize(("granted", "clamped"), [(16384, False), (8192, True)])
+def test_split_layout_target_is_ctx_per_slot(granted: int, clamped: bool) -> None:
+    fake = FakeEnv(lambda s: {"vram": 8.0, "granted": granted})
+    [r] = sw.run_arms(fake.env(), {"parallel": 4}, sw.ctx_arms([65536]), 8080, _opts())
+    assert r.slots == 4 and r.target_ctx == 16384
+    assert r.clamped is clamped
+    assert r.verdict == ("clamped" if clamped else "ok")
+
+
+def test_unified_layout_target_uses_per_slot_cap_or_pool() -> None:
+    capped = sw.ArmResult("u", {"parallel": 4, "kv_unified": True, "kv_unified_per_slot": 16384},
+                          ok=True, requested_ctx=65536, granted_ctx=16384, slots=4)
+    pool = sw.ArmResult("u", {"parallel": 4, "kv_unified": True},
+                        ok=True, requested_ctx=65536, granted_ctx=65536, slots=4)
+    short = sw.ArmResult("u", {"parallel": 4, "kv_unified": True},
+                         ok=True, requested_ctx=65536, granted_ctx=16384, slots=4)
+    assert capped.target_ctx == 16384 and not capped.clamped
+    assert pool.target_ctx == 65536 and not pool.clamped
+    assert short.clamped
+
+
+def test_format_row_shows_slots_and_ctx_per_slot() -> None:
+    r = sw.ArmResult("4 split", {"parallel": 4}, ok=True, requested_ctx=65536,
+                     granted_ctx=16384, slots=4, verdict="ok")
+    head = format_row(r).split("  (")[0].split()
+    assert head[:4] == ["4", "split", "4", "16384"]
+    short = sw.ArmResult("4 split", {"parallel": 4}, ok=True, requested_ctx=65536,
+                         granted_ctx=8192, slots=4, verdict="clamped")
+    assert "asked 16384 per slot, got 8192" in format_row(short)
+
+
+def test_results_json_carries_slots_and_target() -> None:
+    r = sw.ArmResult("4", {"parallel": 4}, ok=True, requested_ctx=65536, granted_ctx=16384,
+                     slots=4)
+    arm = json.loads(sw.results_to_json([r]))["arms"][0]
+    assert arm["slots"] == 4 and arm["target_ctx"] == 16384 and arm["clamped"] is False
 
 
 def test_server_dying_during_load_is_a_fail_with_log_tail() -> None:

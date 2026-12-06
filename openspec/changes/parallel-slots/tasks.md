@@ -16,8 +16,8 @@ added the change itself.
 
 ## 3. Per-slot context target
 
-- [ ] 3.1 Add `slots` (from `/props` `total_slots`, else `len(/slots)`) and `target_ctx` to `ArmResult`; fail the arm when an explicit `parallel` differs from the server's count; make `clamped` compare `granted_ctx < target_ctx` (design decision 1); tests: auto parallel takes the server's 4, `parallel = 4` vs `total_slots = 2` fails naming both, split np4 ctx 65536 granted 16384 is not clamped, granted 8192 is clamped, unified with `kv_unified_per_slot` uses that value, single slot unchanged (existing tests pass untouched)
-- [ ] 3.2 Show the per-slot context and a `slots` column in `sweep_cli.format_row`; JSON arms carry `slots` and `target_ctx`; verify with a `format_row` test for a 4-slot arm
+- [x] 3.1 Add `slots` (from `/props` `total_slots`, else `len(/slots)`) and `target_ctx` to `ArmResult`; fail the arm when an explicit `parallel` differs from the server's count; make `clamped` compare `granted_ctx < target_ctx` (design decision 1); tests: auto parallel takes the server's 4, `parallel = 4` vs `total_slots = 2` fails naming both, split np4 ctx 65536 granted 16384 is not clamped, granted 8192 is clamped, unified with `kv_unified_per_slot` uses that value, single slot unchanged (existing tests pass untouched)
+- [x] 3.2 Show the per-slot context and a `slots` column in `sweep_cli.format_row`; JSON arms carry `slots` and `target_ctx`; verify with a `format_row` test for a 4-slot arm
 
 ## 4. Concurrent speed and fill
 
