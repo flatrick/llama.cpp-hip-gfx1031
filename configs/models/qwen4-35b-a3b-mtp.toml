@@ -2,11 +2,10 @@ name = "Qwen4-35B-A3B UD-Q4_K_XL (unsloth)"
 hf = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL"
 
 [settings]
-ctx_size = 262144
+ctx_size = 130048
 batch_size = 1024
 ubatch_size = 256
-n_gpu_layers = -1
-n_cpu_moe = 36
+n_cpu_moe = 34
 parallel = 1
 flash_attn = "on"
 no_mmproj = true
