@@ -62,6 +62,13 @@ def save(results_dir: Path, model_id: str, kind: str, payload: dict[str, Any], *
     return path
 
 
+def bench_engine(doc: dict[str, Any]) -> str:
+    """The engine a saved bench result was measured with; files written before
+    the server engine existed have no `engine` field and were llama-bench."""
+    engine = doc.get("engine")
+    return engine if isinstance(engine, str) and engine else "llama-bench"
+
+
 def load_all(results_dir: Path, model_id: str | None = None) -> list[dict[str, Any]]:
     """Saved results, oldest first; unreadable files are skipped."""
     root = results_dir / _SAFE.sub("_", model_id) if model_id else results_dir

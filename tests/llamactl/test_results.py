@@ -49,6 +49,14 @@ def test_load_all_sorted_and_filtered(tmp_path: Path) -> None:
     assert len(rs.load_all(tmp_path)) == 3
 
 
+def test_bench_engine_defaults_to_llama_bench_for_old_files(tmp_path: Path) -> None:
+    old = rs.save(tmp_path, "m", "bench", {"rows": []}, now=T0, evidence_fn=_ev)
+    new = rs.save(tmp_path, "m", "bench", {"engine": "server", "rows": []}, now=T0,
+                  evidence_fn=_ev)
+    assert rs.bench_engine(json.loads(old.read_text())) == "llama-bench"
+    assert rs.bench_engine(json.loads(new.read_text())) == "server"
+
+
 def test_evidence_uses_given_gpu() -> None:
     ev = rs.evidence(GpuMem(1.0, 12.0, 0.1, "card1"), env_fn=lambda: {"kernel": "k"})
     assert ev["environment"] == {"kernel": "k"}
