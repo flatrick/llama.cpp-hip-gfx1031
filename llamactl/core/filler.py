@@ -1,4 +1,9 @@
-"""Filler text for deep-context measurements: pinned public-domain books.
+"""Filler text for deep-context measurements: pinned public-domain books, or code.
+
+Two fillers, both downloaded on first use and never committed:
+- books (`load_filler`): the default, described below.
+- code (`load_code_filler`): pinned source files in four languages, see
+  "Code filler" further down.
 
 The books are not committed. `llamactl/data/filler-sources.toml` lists each one
 (Project Gutenberg eBook id, title, URL, position in the filler or none, and the
@@ -55,6 +60,7 @@ class Filler:
     books: tuple[int, ...]          # eBook ids in filler order
     mismatches: tuple[int, ...] = ()  # eBook ids whose body hash differs from the manifest
     fetched: tuple[int, ...] = ()     # eBook ids downloaded during this build
+    kind: str = "books"
 
 
 def load_manifest(path: Path = MANIFEST) -> list[Book]:
@@ -169,6 +175,150 @@ def load_filler(cache_dir: Path, books: Sequence[Book] | None = None, *,
     text = "\n".join(bodies)  # each body ends with "\n": a blank line between books
     return Filler(text=text, sha256=sha256_text(text), books=tuple(b.ebook for b in chosen),
                   mismatches=tuple(mismatches), fetched=tuple(fetched))
+
+
+# ── Code filler ───────────────────────────────────────────────────────────────
+#
+# `llamactl/data/code-sources.toml` lists source files pinned to a tag or commit
+# SHA, each with the sha256 of its LF-normalized content (the whole file: there
+# is no header to strip) and `edit`, the first line of one function that must
+# occur exactly once in the file. Files live in `code-filler/` (git-ignored),
+# named `<name>`, downloaded when missing.
+#
+# The filler is the parts in listed order. A part is one comment line naming
+# repo, ref and path, the file, and a blank line. Part boundaries are kept, so
+# the bench can tokenize each part separately and know which source any token
+# belongs to.
+
+CODE_MANIFEST = Path(__file__).resolve().parent.parent / "data" / "code-sources.toml"
+COMMENT_PREFIX = {"python": "#", "c": "//", "typescript": "//", "cpp": "//"}
+
+
+@dataclass(frozen=True)
+class CodeSource:
+    name: str        # file name in code-filler/
+    language: str
+    licence: str
+    repo: str
+    ref: str         # release tag or commit SHA
+    path: str        # path inside the repo
+    url: str
+    sha256: str      # of the file with LF line endings
+    edit: str        # first line of the function the edit task may name
+
+
+@dataclass(frozen=True)
+class CodePart:
+    """One source as it sits in the filler: header line, file, blank line."""
+    name: str
+    language: str
+    text: str
+    start: int       # character offset of the part in the filler
+    edit: str
+    edit_offset: int  # character offset of `edit` in the filler
+
+
+@dataclass(frozen=True)
+class EditAnchor:
+    """A function the fill's edit request may name, at `offset` in the filler."""
+    source: str
+    language: str
+    line: str
+    offset: int
+
+
+@dataclass(frozen=True)
+class CodeFiller:
+    text: str
+    sha256: str
+    parts: tuple[CodePart, ...]
+    mismatches: tuple[str, ...] = ()  # source names whose sha256 differs from the manifest
+    fetched: tuple[str, ...] = ()     # source names downloaded during this build
+    kind: str = "code"
+
+    @property
+    def anchors(self) -> tuple[EditAnchor, ...]:
+        return tuple(EditAnchor(p.name, p.language, p.edit, p.edit_offset) for p in self.parts)
+
+
+def load_code_manifest(path: Path = CODE_MANIFEST) -> list[CodeSource]:
+    data = tomllib.loads(path.read_text())
+    return [CodeSource(name=str(s["name"]), language=str(s["language"]),
+                       licence=str(s["licence"]), repo=str(s["repo"]), ref=str(s["ref"]),
+                       path=str(s["path"]), url=str(s["url"]), sha256=str(s["sha256"]),
+                       edit=str(s["edit"]))
+            for s in data.get("source", [])]
+
+
+def normalize_code(raw: str) -> str:
+    """LF line endings and one final newline."""
+    text = raw.replace("\r\n", "\n").replace("\r", "\n")
+    return text if text.endswith("\n") else text + "\n"
+
+
+def code_header(src: CodeSource) -> str:
+    return f"{COMMENT_PREFIX.get(src.language, '//')} {src.repo}@{src.ref}: {src.path}\n"
+
+
+def load_code_filler(cache_dir: Path, sources: Sequence[CodeSource] | None = None, *,
+                     fetcher: Callable[[str], bytes] = default_fetcher,
+                     log: Callable[[str], None] = print) -> CodeFiller:
+    """Build the code filler from cached files, downloading missing ones.
+
+    Raises FillerError naming every URL that could not be fetched, or a source
+    whose edit line does not occur exactly once, so the caller fails before
+    launching anything. A changed file (sha256 mismatch) only warns."""
+    chosen = list(load_code_manifest() if sources is None else sources)
+    if not chosen:
+        raise FillerError("the code filler manifest lists no source")
+    raws: dict[str, str] = {}
+    fetched: list[str] = []
+    failed: list[str] = []
+    for src in chosen:
+        path = cache_dir / src.name
+        if path.is_file():
+            raws[src.name] = path.read_bytes().decode("utf-8", errors="replace")
+            continue
+        log(f"fetching code source {src.name} ({src.repo}@{src.ref}: {src.path}) from {src.url}")
+        try:
+            data = fetcher(src.url)
+        except Exception as exc:  # network errors come in many types
+            failed.append(f"{src.url} ({exc})")
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        log(f"  saved {path}")
+        raws[src.name] = data.decode("utf-8", errors="replace")
+        fetched.append(src.name)
+    if failed:
+        raise FillerError(f"code sources missing from {cache_dir} and not downloadable:\n  "
+                          + "\n  ".join(failed)
+                          + f"\nsave them in {cache_dir}/ under the manifest's `name` by hand, "
+                            "or retry online")
+    parts: list[CodePart] = []
+    mismatches: list[str] = []
+    pos = 0
+    for src in chosen:
+        body = normalize_code(raws[src.name])
+        count = body.count(src.edit)
+        if count != 1:
+            raise FillerError(f"code source {src.name}: edit line {src.edit!r} occurs {count} "
+                              "times in the file, expected exactly once")
+        if sha256_text(body) != src.sha256:
+            mismatches.append(src.name)
+            log(f"warning: code source {src.name} differs from the pinned file "
+                "(sha256 mismatch); results record this")
+        header = code_header(src)
+        text = header + body + "\n"
+        parts.append(CodePart(src.name, src.language, text, pos, src.edit,
+                              pos + len(header) + body.index(src.edit)))
+        pos += len(text)
+    full = "".join(p.text for p in parts)
+    return CodeFiller(text=full, sha256=sha256_text(full), parts=tuple(parts),
+                      mismatches=tuple(mismatches), fetched=tuple(fetched))
+
+
+AnyFiller = Filler | CodeFiller
 
 
 def take(seq: Sequence[T], n: int) -> tuple[list[T], bool]:

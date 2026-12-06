@@ -7,8 +7,8 @@ The probe cited by this change is force-added in the commit that adds the change
 
 ## 1. Code filler sources
 
-- [ ] 1.1 Add `llamactl/data/code-sources.toml` with the eight probe sources (URLs and sha256 as in `results/qwen4-35b-a3b-mtp/20261206T183000Z-probe-code-tasks.txt`, LF-normalized), interleaved order (design decision 3), language, licence, repo path, ref, and one edit anchor per source near the file start; verify each anchor occurs exactly once with `grep -c -F` on the downloaded files; add `code-filler/` to `.gitignore` with a comment
-- [ ] 1.2 Code filler in `llamactl/core/filler.py`: load the manifest, cache in `code-filler/`, download missing files, per-language header line, sha256 check (warn + record), unique-anchor check, offline failure naming the URL; tests with a fake fetcher for all four "Code filler sources" scenarios; the book filler tests pass untouched
+- [x] 1.1 Add `llamactl/data/code-sources.toml` with the eight probe sources (URLs and sha256 as in `results/qwen4-35b-a3b-mtp/20261206T183000Z-probe-code-tasks.txt`, LF-normalized), interleaved order (design decision 3), language, licence, repo path, ref, and one edit anchor per source near the file start; verify each anchor occurs exactly once with `grep -c -F` on the downloaded files; add `code-filler/` to `.gitignore` with a comment
+- [x] 1.2 Code filler in `llamactl/core/filler.py`: load the manifest, cache in `code-filler/`, download missing files, per-language header line, sha256 check (warn + record), unique-anchor check, offline failure naming the URL; tests with a fake fetcher for all four "Code filler sources" scenarios; the book filler tests pass untouched
 
 ## 2. Bench on the code filler
 

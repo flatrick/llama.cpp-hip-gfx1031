@@ -1,0 +1,100 @@
+# Source files for the code filler (llamactl/core/filler.py, `--filler code`).
+#
+# The files are NOT committed: they are downloaded from `url` into code-filler/
+# (git-ignored) on first use, saved as `<name>`. Every URL is pinned to a release
+# tag or commit SHA (`ref`), so its content never changes; `sha256` is of the file
+# with LF line endings. The filler joins the files in listed order, each after a
+# one-line comment naming repo, ref and path. The order alternates languages
+# (py, c, ts, cpp, py, c, cpp, py) so shallow and deep depths both see several.
+#
+# `edit` is the first line of one function near the start of the file; it must
+# occur exactly once in the file. `sweep --filler code --fill` asks the model to
+# return that function with its first local variable renamed.
+
+[[source]]
+name = "py-argparse.py"
+language = "python"
+licence = "PSF-2.0"
+repo = "python/cpython"
+ref = "v3.13.1"
+path = "Lib/argparse.py"
+url = "https://raw.githubusercontent.com/python/cpython/v3.13.1/Lib/argparse.py"
+sha256 = "a21e8ced677ee3710d7361c39e903819c702668a37f022c0feafb7275f53dead"
+edit = "def add_usage(self, usage, actions, groups, prefix=None):"
+
+[[source]]
+name = "c-btree.c"
+language = "c"
+licence = "public domain (SQLite)"
+repo = "sqlite/sqlite"
+ref = "version-3.47.2"
+path = "src/btree.c"
+url = "https://raw.githubusercontent.com/sqlite/sqlite/version-3.47.2/src/btree.c"
+sha256 = "a019929d98a15022423dc6bd206051fa50a6b280b9f7bf3aa36adaee4d179c30"
+edit = "static int querySharedCacheTableLock(Btree *p, Pgno iTab, u8 eLock){"
+
+[[source]]
+name = "ts-types.ts"
+language = "typescript"
+licence = "MIT"
+repo = "colinhacks/zod"
+ref = "v3.23.8"
+path = "src/types.ts"
+url = "https://raw.githubusercontent.com/colinhacks/zod/v3.23.8/src/types.ts"
+sha256 = "e98b4b517c2552aea380980d5669ea9a88dc40cb2a163a3bb188575aa4ddecc8"
+edit = "function processCreateParams(params: RawCreateParams): ProcessedCreateParams {"
+
+[[source]]
+name = "cpp-llama-vocab.cpp"
+language = "cpp"
+licence = "MIT"
+repo = "ggml-org/llama.cpp"
+ref = "7f6ead10de4fdc3ddd5028db4de6d1dd3d8694b2"
+path = "src/llama-vocab.cpp"
+url = "https://raw.githubusercontent.com/ggml-org/llama.cpp/7f6ead10de4fdc3ddd5028db4de6d1dd3d8694b2/src/llama-vocab.cpp"
+sha256 = "b8478124a209cf71671ad067ac297935ac13baecdfece64755025e7b5f2760b3"
+edit = "struct llm_tokenizer_spm_session {"
+
+[[source]]
+name = "py-dataclasses.py"
+language = "python"
+licence = "PSF-2.0"
+repo = "python/cpython"
+ref = "v3.13.1"
+path = "Lib/dataclasses.py"
+url = "https://raw.githubusercontent.com/python/cpython/v3.13.1/Lib/dataclasses.py"
+sha256 = "18b8b97f6c43ece379793745dfd505ed713a4c86bc6babdcdec593101b5f4399"
+edit = "def _field_init(f, frozen, globals, self_name, slots):"
+
+[[source]]
+name = "c-where.c"
+language = "c"
+licence = "public domain (SQLite)"
+repo = "sqlite/sqlite"
+ref = "version-3.47.2"
+path = "src/where.c"
+url = "https://raw.githubusercontent.com/sqlite/sqlite/version-3.47.2/src/where.c"
+sha256 = "9cdef84a691149de5bd8a4e63cce770e0db058d96b7614cf528b13abb3cfd703"
+edit = "static int whereOrInsert("
+
+[[source]]
+name = "cpp-llama-model-loader.cpp"
+language = "cpp"
+licence = "MIT"
+repo = "ggml-org/llama.cpp"
+ref = "7f6ead10de4fdc3ddd5028db4de6d1dd3d8694b2"
+path = "src/llama-model-loader.cpp"
+url = "https://raw.githubusercontent.com/ggml-org/llama.cpp/7f6ead10de4fdc3ddd5028db4de6d1dd3d8694b2/src/llama-model-loader.cpp"
+sha256 = "12278e676df787401f9bb32d68b1e643128eb0c1e0ffc8c631d7264d2fb1d166"
+edit = "static std::vector<std::string> llama_get_list_splits(const std::string & path, const int idx, const int n_split) {"
+
+[[source]]
+name = "py-typing.py"
+language = "python"
+licence = "PSF-2.0"
+repo = "python/cpython"
+ref = "v3.13.1"
+path = "Lib/typing.py"
+url = "https://raw.githubusercontent.com/python/cpython/v3.13.1/Lib/typing.py"
+sha256 = "ccfac8940c54bcdaf4cfa14a34d0a50bb26d17af79e8e93c42d263a57b4f8679"
+edit = "def _type_check(arg, msg, is_argument=True, module=None, *, allow_special_forms=False):"

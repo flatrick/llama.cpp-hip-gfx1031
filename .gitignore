@@ -10,6 +10,10 @@ results/
 # llamactl/data/filler-sources.toml, never committed
 public-domain/
 
+# Source files for the code filler (not public domain, so a separate folder);
+# downloaded from the pinned URLs in llamactl/data/code-sources.toml, never committed
+/code-filler/
+
 # Python bytecode
 __pycache__/
 *.py[cod]
