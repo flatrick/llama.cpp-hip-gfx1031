@@ -24,6 +24,7 @@ from typing import Any
 from llamactl.cli_common import (
     CliError,
     ModelContext,
+    add_filler_arg,
     add_model_args,
     build_tools,
     load_filler,
@@ -66,6 +67,8 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
                    help="compare several n_cpu_moe values (server engine: one launch each)")
     p.add_argument("--cache", nargs="+", metavar="TYPE",
                    help="compare KV cache types (sets K and V), e.g. --cache f16 q8_0")
+    add_filler_arg(p, "server engine: the text continued at each depth; each row then "
+                      "names the source and language at the cut")
     p.add_argument("--binary", help="llama-bench path (default: PATH); the server engine uses "
                                     "llama-server from the same directory")
     p.add_argument("--build", metavar="SPEC",
@@ -116,14 +119,18 @@ def _tps(v: float | None, sd: float | None, reps: int) -> str:
 
 
 def format_server_row(r: sb.DepthRow) -> str:
+    """One row; after the flags, the code source at the cut (code filler)."""
     kv = r.type_k if r.type_k == r.type_v else f"{r.type_k}/{r.type_v}"
     acc = (f"{r.draft} {100 * r.acceptance:.0f}%" if r.draft and r.acceptance is not None
            else "-")
     vram = "-" if r.vram_gib is None else f"{r.vram_gib:.2f}"
     gtt = "-" if r.gtt_gib is None else f"{r.gtt_gib:.2f}"
+    notes = list(r.flags)
+    if r.source:
+        notes.append(f"{r.language}: {r.source}")
     line = (f"{r.n_cpu_moe if r.n_cpu_moe is not None else '-':>10}{kv:>7}{r.depth:>8}"
             f"{_tps(r.pp_tps, r.pp_stddev, r.reps):>12}{_tps(r.tg_tps, r.tg_stddev, r.reps):>12}"
-            f"{acc:>14}{vram:>7}{gtt:>6}  {', '.join(r.flags)}").rstrip()
+            f"{acc:>14}{vram:>7}{gtt:>6}  {', '.join(notes)}").rstrip()
     if r.error:
         line += f"\n{'':>10}| {r.error}"
     return line
@@ -152,8 +159,8 @@ def server_payload(res: sb.ServerBenchResult, samplers: str, reps: int) -> dict[
         "variants": [{"label": v.label, "settings": v.settings, "granted_ctx": v.granted_ctx,
                       "depths": v.depths, "load_s": v.load_s, "error": v.error}
                      for v in res.variants],
-        "filler": {"sha256": res.filler_sha256, "mismatches": list(res.filler_mismatches),
-                   "tokens": res.filler_tokens},
+        "filler": {"kind": res.filler_kind, "sha256": res.filler_sha256,
+                   "mismatches": list(res.filler_mismatches), "tokens": res.filler_tokens},
         "interrupted": res.interrupted,
     }
 
@@ -181,7 +188,7 @@ def _server_binary(args: argparse.Namespace) -> tuple[str, str | None, str | Non
 def _run_server(args: argparse.Namespace, ctx: ModelContext, facts: ModelFacts) -> int:
     s = ctx.settings
     mode, image, binary = _server_binary(args)
-    book_filler = load_filler(args.repo_root)        # fails before anything is launched
+    text_filler = load_filler(args.repo_root, args.filler)  # fails before anything is launched
     try:
         env = sw.make_env(global_cfg=ctx.global_cfg, model=ctx.model, backend=ctx.backend,
                           mode=mode, state_dir=args.repo_root / "state", image=image,
@@ -196,16 +203,16 @@ def _run_server(args: argparse.Namespace, ctx: ModelContext, facts: ModelFacts) 
     print(server_header(args.samplers, reps))
     if gpu:
         print(f"GPU VRAM in use before: {gpu.vram_used_gib:.2f}/{gpu.vram_total_gib:.2f} GiB")
-    print(f"filler sha256 {book_filler.sha256[:16]}…"
-          + (f" (books {list(book_filler.mismatches)} differ from the pinned text)"
-             if book_filler.mismatches else ""))
+    print(f"{text_filler.kind} filler sha256 {text_filler.sha256[:16]}…"
+          + (f" ({list(text_filler.mismatches)} differ from the pinned text)"
+             if text_filler.mismatches else ""))
     print(f"pp = {args.prompt_tokens} new prompt tokens on top of `depth` cached tokens, "
           f"tg = {args.gen_tokens} generated tokens at that depth; one launch per variant "
           "with parallel = 1. The deepest prefill is paid once and takes a while.\n")
     print(SERVER_HEADER)
     try:
         res = sb.run_server_bench(env, s, sb.variants(args.n_cpu_moe, args.cache),
-                                  ctx.global_cfg.port, opts, book_filler,
+                                  ctx.global_cfg.port, opts, text_filler,
                                   on_row=lambda r: print(format_server_row(r), flush=True))
     except sw.SweepError as exc:
         raise CliError(str(exc)) from exc
@@ -291,6 +298,9 @@ def run(args: argparse.Namespace) -> int:
     ctx = load_model_context(args, args.repo_root)
     facts = local_model(ctx)
     engine = bn.select_engine(ctx.settings, args.engine)
+    if engine != "server" and args.filler != "books":
+        raise CliError("--filler code needs the server engine (llama-bench uses its own "
+                       "prompt); pass --engine server")
     if engine == "server":
         return _run_server(args, ctx, facts)
     return _run_llama_bench(args, ctx, facts)

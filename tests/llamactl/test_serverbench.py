@@ -7,7 +7,7 @@ import pytest
 
 from llamactl.core import serverbench as sb
 from llamactl.core import sweep as sw
-from llamactl.core.filler import Filler
+from llamactl.core.filler import CodeFiller, CodePart, Filler
 from llamactl.core.lifecycle import ServerInfo, ServerState
 from llamactl.core.machine import GpuMem
 from llamactl.core.monitor import VramSnapshot
@@ -15,6 +15,19 @@ from llamactl.core.monitor import VramSnapshot
 GIB = sw.GIB_KIB
 PARA = "It was a dark and stormy night; the rain fell in torrents.\n\n"
 FILLER = Filler(text=PARA * 2000, sha256="f" * 64, books=(1,))  # ~120k chars = tokens
+
+
+def _code_filler(*parts: tuple[str, str, int]) -> CodeFiller:
+    """Parts of the given lengths in characters (= fake tokens)."""
+    out, pos = [], 0
+    for name, lang, n in parts:
+        out.append(CodePart(name, lang, "x" * n, pos, "x", pos))
+        pos += n
+    return CodeFiller(text="".join(p.text for p in out), sha256="c" * 64, parts=tuple(out))
+
+
+CODE_FILLER = _code_filler(("one.py", "python", 1000), ("two.c", "c", 2000),
+                           ("three.ts", "typescript", 1000))
 
 
 class FakeServer:
@@ -330,3 +343,27 @@ def test_offload_and_kv_values_combine() -> None:
                                      "n_cpu_moe=36 kv=f16", "n_cpu_moe=36 kv=q8_0"]
     assert vs[1].overrides == {"n_cpu_moe": 34, "cache_type_k": "q8_0", "cache_type_v": "q8_0"}
     assert sb.variants() == [sb.Variant("settings")]
+
+
+# ── code filler ───────────────────────────────────────────────────────────────
+
+def test_row_names_its_language() -> None:
+    fake = FakeServer()
+    res = sb.run_server_bench(fake.env(), {"ctx_size": 32768}, sb.variants(), 8080,
+                              sb.ServerBenchOptions(depths=[1500], n_prompt=512),
+                              CODE_FILLER, log=fake.logs.append)
+    assert fake.tokenized == [1000, 2000, 1000]          # one /tokenize per source
+    row = res.rows[0]
+    assert (row.source, row.language) == ("two.c", "c")  # token 1500 + 512 - 1 = 2011
+    assert res.filler_kind == "code" and res.filler_tokens == 4000
+
+
+def test_part_at_boundaries_and_wrap() -> None:
+    ends = [1000, 3000, 4000]
+    assert [sb.part_at(ends, p) for p in (0, 999, 1000, 2999, 3000, 3999)] == [0, 0, 1, 1, 2, 2]
+    assert sb.part_at(ends, 4000 + 1500) == 1            # wrapped filler repeats from the start
+
+
+def test_book_rows_have_no_source() -> None:
+    res = _run(FakeServer(), sb.ServerBenchOptions(depths=[0]))
+    assert res.rows[0].source is None and res.filler_kind == "books"

@@ -21,16 +21,23 @@ Repetitions: each one is preceded by its own warm request (at depth 0: sent
 without the prompt cache), so every repetition processes N new tokens again.
 An identical repeat would hit the cache almost completely and its pp would
 time only a handful of tokens.
+
+Fillers: the books (default) are tokenized as one text. The code filler is
+tokenized one source at a time and the token arrays are concatenated, so every
+token belongs to exactly one source; each row records the source and language
+of its last prompt token (position `d + N - 1`), since depth moves the cut
+point from one file to the next.
 """
 from __future__ import annotations
 
+import bisect
 import statistics
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from llamactl.core import sweep as sw
-from llamactl.core.filler import Filler, take
+from llamactl.core.filler import AnyFiller, CodeFiller, take
 from llamactl.core.lifecycle import ServerInfo, ServerState, log_tail
 from llamactl.core.serverapi import (
     REQUEST_ERRORS,
@@ -157,6 +164,8 @@ class DepthRow:
     error: str | None = None
     rep_prompt_n: list[int | None] = field(default_factory=list)  # every repetition
     rep_cache_n: list[int | None] = field(default_factory=list)
+    source: str | None = None        # code filler: source of the last prompt token
+    language: str | None = None
 
     @property
     def acceptance(self) -> float | None:
@@ -196,8 +205,9 @@ class ServerBenchResult:
     variants: list[VariantResult] = field(default_factory=list)
     interrupted: bool = False
     filler_sha256: str = ""
-    filler_mismatches: tuple[int, ...] = ()
+    filler_mismatches: tuple[int | str, ...] = ()  # eBook ids or code source names
     filler_tokens: int | None = None     # tokens of the whole filler (this model's tokenizer)
+    filler_kind: str = "books"
 
     @property
     def rows(self) -> list[DepthRow]:
@@ -212,6 +222,29 @@ def filler_tokens(env: sw.SweepEnv, port: int, text: str) -> list[int] | None:
     the filler's token count, and every depth's prompt is a prefix of the same
     ids whatever depths the run uses."""
     return tokenize(env.http, port, text, timeout=600)
+
+
+def filler_token_parts(env: sw.SweepEnv, port: int,
+                       filler: AnyFiller) -> tuple[list[int], list[int]] | None:
+    """(token ids, cumulative end of each part). Books: one part, the whole text.
+    Code: each source tokenized on its own and concatenated (it can differ from
+    tokenizing the joined text at the joins; the server gets token arrays, so
+    that does not matter). None when /tokenize fails or returns nothing."""
+    texts = [p.text for p in filler.parts] if isinstance(filler, CodeFiller) else [filler.text]
+    tokens: list[int] = []
+    ends: list[int] = []
+    for text in texts:
+        toks = filler_tokens(env, port, text)
+        if not toks:
+            return None
+        tokens.extend(toks)
+        ends.append(len(tokens))
+    return tokens, ends
+
+
+def part_at(ends: Sequence[int], pos: int) -> int:
+    """Index of the part holding token `pos` (wrapped like `take` past the end)."""
+    return bisect.bisect_right(ends, pos % ends[-1])
 
 
 def _wait_ready(env: sw.SweepEnv, info: ServerInfo, port: int, t0: float,
@@ -299,7 +332,7 @@ def _tag(row_settings: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_variant(env: sw.SweepEnv, base: dict[str, Any], variant: Variant, port: int,
-                opts: ServerBenchOptions, filler: Filler, result: ServerBenchResult,
+                opts: ServerBenchOptions, filler: AnyFiller, result: ServerBenchResult,
                 token_cache: dict[str, Any], *, log: Callable[[str], None],
                 on_row: Callable[[DepthRow], None]) -> VariantResult:
     """One launch: wait, read the granted context, measure every depth, always stop.
@@ -331,15 +364,16 @@ def run_variant(env: sw.SweepEnv, base: dict[str, Any], variant: Variant, port: 
         log(f"[{variant.label}] granted ctx {vr.granted_ctx or '?'} · "
             + depth_plan(depths, opts.n_prompt, opts.n_gen, opts.effective_reps))
         if "tokens" not in token_cache:  # once per run: the tokenizer is the model's
-            toks = filler_tokens(env, port, filler.text)
-            if not toks:
+            got = filler_token_parts(env, port, filler)
+            if got is None:
                 vr.error = "could not tokenize the filler (/tokenize failed or empty)"
                 return vr
-            token_cache["tokens"] = toks
-            result.filler_tokens = len(toks)
-            log(f"[{variant.label}] filler: {len(toks)} tokens "
+            token_cache["tokens"], token_cache["ends"] = got
+            result.filler_tokens = len(got[0])
+            log(f"[{variant.label}] {filler.kind} filler: {len(got[0])} tokens "
                 f"(sha256 {filler.sha256[:16]}…)")
         tokens: list[int] = token_cache["tokens"]
+        ends: list[int] = token_cache["ends"]
         tag = _tag(settings)
         for depth in depths:
             row = DepthRow(variant.label, depth, opts.n_prompt, opts.n_gen, **tag)
@@ -350,6 +384,9 @@ def run_variant(env: sw.SweepEnv, base: dict[str, Any], variant: Variant, port: 
                 on_row(row)
                 continue
             measure_depth(env, info, port, opts, tokens, depth, row)
+            if isinstance(filler, CodeFiller):
+                part = filler.parts[part_at(ends, depth + opts.n_prompt - 1)]
+                row.source, row.language = part.name, part.language
             vr.rows.append(row)
             on_row(row)
             if depth == 0 and row.pp_tps and len(depths) > 1:
@@ -365,7 +402,7 @@ def run_variant(env: sw.SweepEnv, base: dict[str, Any], variant: Variant, port: 
 
 
 def run_server_bench(env: sw.SweepEnv, base: dict[str, Any], variant_list: Sequence[Variant],
-                     port: int, opts: ServerBenchOptions, filler: Filler, *,
+                     port: int, opts: ServerBenchOptions, filler: AnyFiller, *,
                      log: Callable[[str], None] = print,
                      on_row: Callable[[DepthRow], None] = lambda r: None) -> ServerBenchResult:
     """Measure every variant (one launch each). Ctrl-C stops the current server
@@ -373,7 +410,8 @@ def run_server_bench(env: sw.SweepEnv, base: dict[str, Any], variant_list: Seque
     if opts.samplers not in SAMPLERS:
         raise ValueError(f"samplers must be one of {SAMPLERS}")
     sw.preflight(env, port)
-    result = ServerBenchResult(filler_sha256=filler.sha256, filler_mismatches=filler.mismatches)
+    result = ServerBenchResult(filler_sha256=filler.sha256, filler_mismatches=filler.mismatches,
+                               filler_kind=filler.kind)
     token_cache: dict[str, Any] = {}
     try:
         for v in variant_list:

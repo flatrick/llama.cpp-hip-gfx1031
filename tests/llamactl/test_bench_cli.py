@@ -16,7 +16,7 @@ from llamactl.core import sweep as sw
 from llamactl.core.config import GlobalConfig, ModelConfig
 from llamactl.core.gguf import ModelFacts
 from llamactl.core.lifecycle import ServerState
-from tests.llamactl.test_serverbench import FILLER, FakeServer
+from tests.llamactl.test_serverbench import CODE_FILLER, FILLER, FakeServer
 
 
 def _row(test: str, depth: int, ncmoe: int, tps: float) -> bn.BenchRow:
@@ -51,7 +51,7 @@ def _args(tmp_path: Path, **kw: Any) -> argparse.Namespace:
     base = dict(model="m", backend=None, preset=None, set=[], depths=None, prompt_tokens=512,
                 gen_tokens=128, reps=None, n_cpu_moe=None, cache=None, binary=None, build=None,
                 no_save=False, repo_root=tmp_path, engine="auto", samplers="greedy",
-                load_timeout=30.0)
+                load_timeout=30.0, filler="books")
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -101,7 +101,8 @@ def _server_setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, settings: dic
                   fake: FakeServer) -> dict[str, Any]:
     captured: dict[str, Any] = {}
     _setup(monkeypatch, tmp_path, settings, captured)
-    monkeypatch.setattr(bench_cli, "load_filler", lambda root: FILLER)
+    fillers = {"books": FILLER, "code": CODE_FILLER}
+    monkeypatch.setattr(bench_cli, "load_filler", lambda root, kind="books": fillers[kind])
 
     def make_env(**kw: Any) -> sw.SweepEnv:
         captured["env_kw"] = kw      # what bench_cli asked for (mode, binary, ...)
@@ -192,3 +193,33 @@ def test_server_summary_marks_cache_miss() -> None:
                                 "0.05"]
     assert lines[3].split()[:5] == ["36", "q8_0", "16384", "-", "35.0"]
     assert lines[3].endswith("cache miss")
+
+
+# ── code filler ───────────────────────────────────────────────────────────────
+
+def test_code_filler_kind_is_recorded(monkeypatch, tmp_path, capsys) -> None:
+    fake = FakeServer(granted=32768)
+    _server_setup(monkeypatch, tmp_path, {"ctx_size": 32768, "spec_type": "draft-mtp"}, fake)
+    assert bench_cli.run(_args(tmp_path, depths=[0, 1500], filler="code")) == 0
+    out = capsys.readouterr().out
+    assert "code filler sha256" in out and "python: one.py" in out and "c: two.c" in out
+    doc = json.loads(next((tmp_path / "results" / "m").glob("*-bench.json")).read_text())
+    assert doc["filler"]["kind"] == "code"
+    assert doc["filler"]["sha256"] == CODE_FILLER.sha256
+    assert doc["filler"]["tokens"] == len(CODE_FILLER.text)    # fake: one token per char
+    assert [(r["source"], r["language"]) for r in doc["rows"]] == [("one.py", "python"),
+                                                                  ("two.c", "c")]
+
+
+def test_book_filler_kind_is_recorded_rows_without_source(monkeypatch, tmp_path) -> None:
+    _server_setup(monkeypatch, tmp_path, {"ctx_size": 32768, "spec_type": "draft-mtp"},
+                  FakeServer())
+    assert bench_cli.run(_args(tmp_path, depths=[0])) == 0
+    doc = json.loads(next((tmp_path / "results" / "m").glob("*-bench.json")).read_text())
+    assert doc["filler"]["kind"] == "books" and doc["rows"][0]["source"] is None
+
+
+def test_code_filler_needs_server_engine(monkeypatch, tmp_path) -> None:
+    _setup(monkeypatch, tmp_path, {"ctx_size": 32768}, {})
+    with pytest.raises(bench_cli.CliError, match="--filler code needs the server engine"):
+        bench_cli.run(_args(tmp_path, filler="code"))

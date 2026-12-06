@@ -27,13 +27,25 @@ class CliError(Exception):
     """A user-facing problem; printed as `error: ...` with exit code 2."""
 
 
-def load_filler(repo_root: Path) -> filler.Filler:
-    """The book filler for deep prompts (`core/filler.py`), from `public-domain/`,
-    downloading missing books. Raises CliError before anything is launched."""
+FILLER_KINDS = ("books", "code")
+
+
+def load_filler(repo_root: Path, kind: str = "books") -> filler.AnyFiller:
+    """The filler for deep prompts (`core/filler.py`): books from `public-domain/`,
+    or code from `code-filler/`, downloading missing files. Raises CliError
+    before anything is launched."""
     try:
+        if kind == "code":
+            return filler.load_code_filler(repo_root / "code-filler")
         return filler.load_filler(repo_root / "public-domain")
     except (filler.FillerError, OSError) as exc:
         raise CliError(str(exc)) from exc
+
+
+def add_filler_arg(p: argparse.ArgumentParser, what: str) -> None:
+    p.add_argument("--filler", choices=FILLER_KINDS, default="books",
+                   help="books (public-domain prose, default) or code (pinned source "
+                        f"files in Python, C, TypeScript and C++); {what}")
 
 
 def parse_set(items: list[str]) -> dict[str, Any]:

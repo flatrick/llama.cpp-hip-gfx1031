@@ -12,7 +12,7 @@ The probe cited by this change is force-added in the commit that adds the change
 
 ## 2. Bench on the code filler
 
-- [ ] 2.1 `bench --filler books|code` (default `books`) in `bench_cli.py`; the server engine tokenizes each source separately and concatenates (design decision 2), rows record source and language at position `d + N − 1`, results record `filler.kind`; tests for "Row names its language" (1000/2000/1000 tokens, depth 1500, N 512) and "Filler kind is recorded"; book runs unchanged (existing tests pass)
+- [x] 2.1 `bench --filler books|code` (default `books`) in `bench_cli.py`; the server engine tokenizes each source separately and concatenates (design decision 2), rows record source and language at position `d + N − 1`, results record `filler.kind`; tests for "Row names its language" (1000/2000/1000 tokens, depth 1500, N 512) and "Filler kind is recorded"; book runs unchanged (existing tests pass)
 
 ## 3. Draft-length variants
 
