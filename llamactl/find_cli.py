@@ -22,6 +22,7 @@ from llamactl.cli_common import (
     add_model_args,
     build_tools,
     live_budget,
+    load_filler,
     load_model_context,
     local_model,
     make_projector,
@@ -135,6 +136,8 @@ def run(args: argparse.Namespace) -> int:
         raise CliError(str(exc)) from exc
     opts = sw.SweepOptions(budget_gib=budget.gib, min_free_gib=budget.reserve_gib,
                            load_timeout_s=args.load_timeout, fill_pct=args.fill)
+    if args.fill:
+        opts.fill_text = load_filler(args.repo_root).text
     measured: list[sw.ArmResult] = []
     estimate = sw.projection_estimator(proj)
 

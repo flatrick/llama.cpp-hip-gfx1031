@@ -7,6 +7,7 @@
   completion (`prompt_n` = prompt tokens actually processed, `cache_n` = prompt
   tokens reused from the prompt cache, draft counts for speculative decoding).
 - `fill_prompt`: text of about N tokens for filling the context.
+- `text_prefix`: the start of a long text, cut to about N tokens.
 """
 from __future__ import annotations
 
@@ -109,3 +110,33 @@ def fill_prompt(http: HttpFn, port: int, target_tokens: int) -> str:
     reps = max(1, int(target_tokens / per_sentence))
     return FILLER_SENTENCE * reps
 
+
+SAMPLE_CHARS = 20000
+PESSIMISTIC_CHARS_PER_TOKEN = 2.5  # fewer chars per token than English prose → undershoot
+
+
+def text_prefix(http: HttpFn, port: int, text: str, target_tokens: int,
+                tolerance: float = 0.03, max_rounds: int = 6) -> str:
+    """The start of `text` (repeated if too short), cut to between
+    `(1 - tolerance) * target_tokens` and `target_tokens` tokens as counted by the
+    server. Never longer than the target when the server can count; without
+    a tokenizer it undershoots on a pessimistic chars-per-token ratio."""
+    if target_tokens <= 0 or not text:
+        return ""
+    sample = text[:SAMPLE_CHARS]
+    n = count_tokens(http, port, sample)
+    cpt = len(sample) / n if n else PESSIMISTIC_CHARS_PER_TOKEN
+    chars = max(1, int(target_tokens * cpt))
+    if len(text) < chars * 1.2:  # shorter than needed: repeat from the start
+        text = text * (int(chars * 1.2 / len(text)) + 1)
+    for _ in range(max_rounds):
+        cand = text[:chars]
+        n = count_tokens(http, port, cand)
+        if n is None:
+            return text[:int(target_tokens * PESSIMISTIC_CHARS_PER_TOKEN)]
+        if (1 - tolerance) * target_tokens <= n <= target_tokens:
+            return cand
+        aim = target_tokens * (1 - tolerance / 2)
+        chars = max(1, int(chars * aim / max(n, 1)))
+    # still off after max_rounds: shrink once more by the last ratio, never grow
+    return text[:max(1, int(chars * (1 - tolerance)))]

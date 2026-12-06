@@ -17,6 +17,7 @@ from llamactl.core.config import (
     load_model,
     resolve_settings,
 )
+from llamactl.core import filler
 from llamactl.core.gguf import ModelFacts, model_facts, resolve_gguf_path
 from llamactl.core.machine import GpuMem, budget_gib, read_gpu_mem
 from llamactl.core.project import Projector
@@ -24,6 +25,15 @@ from llamactl.core.project import Projector
 
 class CliError(Exception):
     """A user-facing problem; printed as `error: ...` with exit code 2."""
+
+
+def load_filler(repo_root: Path) -> filler.Filler:
+    """The book filler for deep prompts (`core/filler.py`), from `public-domain/`,
+    downloading missing books. Raises CliError before anything is launched."""
+    try:
+        return filler.load_filler(repo_root / "public-domain")
+    except (filler.FillerError, OSError) as exc:
+        raise CliError(str(exc)) from exc
 
 
 def parse_set(items: list[str]) -> dict[str, Any]:

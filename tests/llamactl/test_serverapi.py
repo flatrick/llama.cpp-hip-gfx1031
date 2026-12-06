@@ -46,3 +46,30 @@ def test_tokenize_failure_is_none() -> None:
     assert sa.tokenize(http, 8080, "x") is None
     assert sa.count_tokens(lambda u, p, t: {"error": 1}, 8080, "x") is None
 
+
+def _word_tokenizer(calls: list[str]) -> sa.HttpFn:
+    def http(url: str, payload: Any, timeout: float) -> Any:
+        calls.append(payload["content"])
+        return {"tokens": [0] * len(payload["content"].split())}  # 1 token per word
+    return http
+
+
+def test_text_prefix_hits_target_from_start_of_text() -> None:
+    text = " ".join(f"w{i}" for i in range(10000))
+    out = sa.text_prefix(_word_tokenizer([]), 8080, text, 3000)
+    assert text.startswith(out)
+    assert 0.97 * 3000 <= len(out.split()) <= 3000
+
+
+def test_text_prefix_repeats_short_text() -> None:
+    out = sa.text_prefix(_word_tokenizer([]), 8080, "a b c d e ", 500)
+    assert 485 <= len(out.split()) <= 500 and out.startswith("a b c")
+
+
+def test_text_prefix_without_tokenizer_undershoots() -> None:
+    def down(url: str, payload: Any, timeout: float) -> Any:
+        raise OSError("down")
+    text = "word " * 5000
+    out = sa.text_prefix(down, 8080, text, 1000)
+    assert len(out) == int(1000 * sa.PESSIMISTIC_CHARS_PER_TOKEN)
+    assert sa.text_prefix(down, 8080, text, 0) == ""

@@ -172,7 +172,8 @@ Common flags: `--backend`, `--mode`, `--preset`, `--set key=value`,
 `--reserve` / `--budget`, `--no-generate` (memory only), `--prompt-tokens N`,
 `--max-tokens N`, `--load-timeout S`, `--json out.json`, `--no-save`.
 
-**`--fill PCT`** then fills PCT% of the granted context (sized with the
+**`--fill PCT`** then fills PCT% of the granted context with prose from the
+public-domain book filler (see [Filler text](#filler-text); sized with the
 server's `/tokenize`, so it can't overflow) and records, per arm, VRAM, GTT,
 prompt tokens and prefill/generation speed at that depth. GTT growth during
 the fill counts as `spill?`, and fill-time VRAM counts against the budget.

@@ -57,8 +57,8 @@ from llamactl.core.serverapi import (  # filler_prompt: the speed sample's promp
     filler_prompt,
     http_json,
     parse_timings,
+    text_prefix,
 )
-from llamactl.core.serverapi import fill_prompt as _sentence_fill_prompt
 
 GIB_KIB = 1024 * 1024
 CTX_UNIT = 65536  # the fitted rate is expressed per 64k tokens
@@ -284,6 +284,7 @@ class SweepOptions:
     poll_s: float = 1.0
     fill_pct: float | None = None       # fill this % of the granted context after load
     fill_timeout_s: float = 3600.0
+    fill_text: str | None = None        # what to fill with: the book filler (core/filler.py)
 
 
 def _tail(text: str, n: int = 12) -> str:
@@ -330,6 +331,7 @@ def _measure_speed(env: SweepEnv, port: int, opts: SweepOptions, result: ArmResu
 
 
 FILL_SAFETY_TOKENS = 96  # chat template + question; keeps the prompt below the context
+FILL_QUESTION = "In one sentence: what happens in the last paragraph above?"
 
 
 def _measure_fill(env: SweepEnv, info: ServerInfo, port: int, opts: SweepOptions,
@@ -341,8 +343,10 @@ def _measure_fill(env: SweepEnv, info: ServerInfo, port: int, opts: SweepOptions
     if target <= 0:
         result.fill_error = "context too small to fill"
         return
-    text = (_sentence_fill_prompt(env.http, port, target)
-            + "\n\nIn one sentence: what does the archive list?")
+    if not opts.fill_text:
+        result.fill_error = "no filler text (load it with core/filler.py)"
+        return
+    text = text_prefix(env.http, port, opts.fill_text, target) + "\n\n" + FILL_QUESTION
     payload = {"model": "local", "messages": [{"role": "user", "content": text}],
                "max_tokens": opts.max_tokens, "temperature": 0}
     try:
