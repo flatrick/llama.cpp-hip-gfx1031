@@ -30,7 +30,7 @@ The probe cited by this change is force-added in the commit that adds the change
 ## 6. Integration on the GPU
 
 - [x] 6.1 Check `llamactl machine`, then run `python -m llamactl bench qwen4-35b-a3b-mtp --filler code --draft 0 2 3 --depths 0 16384 65536` and confirm: sources downloaded and hashes match, the code filler's token count (record it; expect ~400k, no `filler_wrapped`), rows name languages, `draft=0` rows have no acceptance, MTP rows do; commit the results JSON (force-add)
-- [ ] 6.2 Run `python -m llamactl sweep slots qwen4-35b-a3b-mtp --slot-ctx 32768 --slots 1 4 --layout split --filler code --fill 50 --thinking both` and confirm: the edit request names a function present in the prompt, reasoning characters are 0 with thinking off and > 0 with it on, one launch per arm; record the results in the tuning guide and commit the JSON (force-add)
+- [x] 6.2 Run `python -m llamactl sweep slots qwen4-35b-a3b-mtp --slot-ctx 32768 --slots 1 4 --layout split --filler code --fill 50 --thinking both` and confirm: the edit request names a function present in the prompt, reasoning characters are 0 with thinking off and > 0 with it on, one launch per arm; record the results in the tuning guide and commit the JSON (force-add)
 
 ## Workflow follow-up
 

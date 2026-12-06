@@ -344,6 +344,45 @@ real depths: `python -m llamactl bench MODEL --filler code --draft 0 2 3`;
 agent-like edits with all slots busy: `sweep slots … --filler code --fill 50
 --thinking both`.
 
+**At real depths** (same model and build, `n_cpu_moe = 34`, greedy, one run
+each). `bench --filler code --draft 0 2 3`, tg128 after 512 new tokens:
+
+| depth (file at the cut) | no MTP | n = 2 | n = 3 |
+|---|---|---|---|
+| 0 (`argparse.py`) | 27.8 t/s | 35.5 t/s (53%) | 31.3 t/s (37%) |
+| 16k (`argparse.py`) | 25.9 t/s | 38.4 t/s (80%) | 39.2 t/s (62%) |
+| 64k (`btree.c`) | 22.6 t/s | 31.9 t/s (70%) | 28.3 t/s (49%) |
+
+MTP at n = 2 gains +28% to +48% on code at every depth; n = 3 only ties at 16k
+and loses at 0 and 64k. Evidence:
+`results/qwen4-35b-a3b-mtp/20261206T192720Z-bench.json`; re-derive with
+`python -m llamactl bench qwen4-35b-a3b-mtp --filler code --draft 0 2 3 --depths 0 16384 65536`.
+
+`sweep slots --slot-ctx 32768 --slots 1 4 --layout split --filler code --fill 50
+--thinking both` (`spec_draft_n_max = 2`, 160 tokens): the fill holds about
+15.7k tokens and asks for `add_usage` from `argparse.py`, which starts 13,719
+tokens before the end of the prompt.
+
+| slots | thinking | speed sample tg (draft) | fill tg (draft) | reasoning chars (speed / fill) |
+|---|---|---|---|---|
+| 1 | off | 44.6 t/s (71/84) | 40.2 t/s (35/42) | 0 / 0 |
+| 1 | on | 39.2 t/s (93/130) | 39.3 t/s (96/126) | 63 / 488 |
+| 4 | off | 46.2 t/s total (386/496) | 22.8 t/s total (378/513) | 0 / 0 |
+| 4 | on | 41.7 t/s total (348/573) | 22.5 t/s total (372/524) | 1249 / 2280 |
+
+Read with care:
+- With one slot and thinking off, the edit stops early: `add_usage` is four
+  lines, so the fill's tg rests on about 20 verify steps.
+- With four slots the fill's decode rate halves and end-to-end throughput is
+  2.0 tok/s (321 s wall for 640 tokens), with one request at 0.7 t/s. Likely
+  cause, not verified: each request's decode overlaps the other slots'
+  ~15.7k-token prefill (97 t/s per request), so this figure is prefill
+  contention, not decode speed at depth. `bench` on all slots (plan, Later
+  changes) is the measurement that separates the two.
+- VRAM at the fill: 7.54 GiB (1 slot), 9.40 GiB (4 slots), no GTT growth.
+
+Evidence: `results/qwen4-35b-a3b-mtp/20261206T194345Z-sweep-slots.json`.
+
 It costs VRAM in three places, all of which `llama-fit-params` misses:
 
 - **The MTP (nextn) layer weights**, loaded only with `draft-mtp`. That's about
