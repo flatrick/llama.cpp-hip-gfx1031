@@ -1,0 +1,37 @@
+name = "Qwen3.5-9B MTP UD-Q5_K_XL (unsloth)"
+# Dense model, 6.4 GiB, fully on the GPU: the control for MTP on a MoE model
+# with experts on the CPU (openspec/changes/code-filler/design.md).
+# Repo commit 9716a636ee4bddc3fed678220b7a33dd2a4160ae (Apache-2.0).
+hf = "unsloth/Qwen3.5-9B-MTP-GGUF:UD-Q5_K_XL"
+
+[settings]
+ctx_size = 32768
+batch_size = 1024
+ubatch_size = 256
+n_gpu_layers = "all"
+parallel = 1
+flash_attn = "on"
+no_mmproj = true
+jinja = true
+cram = 2048
+top_k = 20
+top_p = 0.8
+temp = 0.7
+presence_penalty = 1.5
+reasoning = "auto"
+no_prefill_assistant = true
+min_p = 0.0
+repeat_penalty = 1.0
+spec_type = "draft-mtp"
+# 3 is this model's best on code edits at ~8k depth: 88-90 t/s vs 82-84 at 2
+# and 46 without MTP (results/qwen3.5-9b-mtp/20261206T191500Z-probe-code-tasks.txt).
+spec_draft_n_max = 3
+
+[backends.rocm]
+cache_type_k = "q8_0"
+cache_type_v = "q8_0"
+load_mode = "none"
+
+[backends.vulkan]
+cache_type_k = "q8_0"
+cache_type_v = "q8_0"

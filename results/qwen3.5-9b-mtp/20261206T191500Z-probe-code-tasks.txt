@@ -1,0 +1,53 @@
+# Code-task MTP probe, b13022 native, qwen3.5-9b-mtp (unsloth/Qwen3.5-9B-MTP-GGUF:UD-Q5_K_XL, repo commit 9716a636), ctx 32768, n_gpu_layers all, greedy, 1 slot.
+# Servers: python run.py --model qwen3.5-9b-mtp --set spec_type=none | --set spec_draft_n_max=2|3|4
+# Same script and sources as results/qwen4-35b-a3b-mtp/20261206T183000Z-probe-code-tasks.txt
+# Output
+none py  continue@8k  tg  46.1  draft None/None  n 160
+none py  edit think=0  tg  46.4  draft None/None  n 400  reasoning_chars 0
+none py  edit think=1  tg  46.4  draft None/None  n 400  reasoning_chars 1660
+none c   continue@8k  tg  46.0  draft None/None  n 160
+none c   edit think=0  tg  46.3  draft None/None  n 400  reasoning_chars 0
+none c   edit think=1  tg  46.2  draft None/None  n 400  reasoning_chars 1386
+none ts  continue@8k  tg  46.0  draft None/None  n 160
+none ts  edit think=0  tg  46.1  draft None/None  n 400  reasoning_chars 0
+none ts  edit think=1  tg  45.8  draft None/None  n 400  reasoning_chars 1505
+none cpp continue@8k  tg  46.1  draft None/None  n 160
+none cpp edit think=0  tg  45.9  draft None/None  n 400  reasoning_chars 0
+none cpp edit think=1  tg  45.9  draft None/None  n 400  reasoning_chars 1642
+2 py  continue@8k  tg  78.8  draft 103/110  n 160
+2 py  edit think=0  tg  83.8  draft 265/266  n 400  reasoning_chars 0
+2 py  edit think=1  tg  74.2  draft 247/303  n 400  reasoning_chars 1713
+2 c   continue@8k  tg  78.8  draft 103/112  n 160
+2 c   edit think=0  tg  83.3  draft 265/266  n 400  reasoning_chars 0
+2 c   edit think=1  tg  75.3  draft 250/296  n 400  reasoning_chars 1386
+2 ts  continue@8k  tg  74.0  draft 99/119  n 160
+2 ts  edit think=0  tg  83.1  draft 266/266  n 400  reasoning_chars 0
+2 ts  edit think=1  tg  73.0  draft 248/300  n 400  reasoning_chars 1672
+2 cpp continue@8k  tg  83.2  draft 106/106  n 160
+2 cpp edit think=0  tg  82.2  draft 265/266  n 400  reasoning_chars 0
+2 cpp edit think=1  tg  71.0  draft 243/311  n 400  reasoning_chars 1642
+3 py  continue@8k  tg  84.1  draft 116/126  n 160
+3 py  edit think=0  tg  89.8  draft 298/300  n 400  reasoning_chars 0
+3 py  edit think=1  tg  70.8  draft 269/387  n 400  reasoning_chars 1713
+3 c   continue@8k  tg  82.5  draft 115/129  n 160
+3 c   edit think=0  tg  89.0  draft 297/304  n 400  reasoning_chars 0
+3 c   edit think=1  tg  77.4  draft 281/354  n 400  reasoning_chars 1386
+3 ts  continue@8k  tg  72.2  draft 109/150  n 160
+3 ts  edit think=0  tg  89.3  draft 298/301  n 400  reasoning_chars 0
+3 ts  edit think=1  tg  74.0  draft 277/363  n 400  reasoning_chars 1672
+3 cpp continue@8k  tg  85.6  draft 117/124  n 160
+3 cpp edit think=0  tg  88.3  draft 298/300  n 400  reasoning_chars 0
+3 cpp edit think=1  tg  71.1  draft 272/379  n 400  reasoning_chars 1642
+4 py  continue@8k  tg  81.0  draft 122/143  n 160
+4 py  edit think=0  tg  90.4  draft 316/328  n 400  reasoning_chars 0
+4 py  edit think=1  tg  65.3  draft 282/464  n 400  reasoning_chars 1736
+4 c   continue@8k  tg  82.4  draft 123/142  n 160
+4 c   edit think=0  tg  89.9  draft 316/331  n 400  reasoning_chars 0
+4 c   edit think=1  tg  66.7  draft 285/452  n 400  reasoning_chars 1553
+4 ts  continue@8k  tg  65.4  draft 113/183  n 160
+4 ts  edit think=0  tg  90.5  draft 317/325  n 400  reasoning_chars 0
+4 ts  edit think=1  tg  75.2  draft 300/392  n 400  reasoning_chars 1586
+4 cpp continue@8k  tg  90.0  draft 126/129  n 160
+4 cpp edit think=0  tg  90.0  draft 317/325  n 400  reasoning_chars 0
+4 cpp edit think=1  tg  65.8  draft 285/453  n 400  reasoning_chars 1642
+
