@@ -12,7 +12,7 @@ added the change itself.
 
 ## 2. Load facts: recurrent-state buffer
 
-- [ ] 2.1 Parse `RS buffer size` lines into `LoadFacts.rs_mib` in `llamactl/core/sweep.py`; add a test with the verbatim line `0.16.451.616 I llama_memory_recurrent:      ROCm0 RS buffer size =   272.53 MiB` and check results JSON contains `rs_mib`
+- [x] 2.1 Parse `RS buffer size` lines into `LoadFacts.rs_mib` in `llamactl/core/sweep.py`; add a test with the verbatim line `0.16.451.616 I llama_memory_recurrent:      ROCm0 RS buffer size =   272.53 MiB` and check results JSON contains `rs_mib`
 
 ## 3. Per-slot context target
 

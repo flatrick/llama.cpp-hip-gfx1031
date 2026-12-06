@@ -69,6 +69,19 @@ def test_parse_load_log_real_fit_warning_line() -> None:
     assert sw.parse_load_log(line).fit_failure == "n_gpu_layers already set by user to 999, abort"
 
 
+def test_parse_load_log_recurrent_state_buffer() -> None:
+    # verbatim from a native b13022 load of qwen4-35b-a3b-mtp with parallel = 4
+    text = ("0.16.451.616 I llama_memory_recurrent:      ROCm0 RS buffer size =   272.53 MiB\n"
+            "0.16.451.622 I llama_memory_recurrent: size =  272.53 MiB (     4 cells,  40 layers,"
+            "  4 seqs  2 rs_seq replay), R (f32):   22.50 MiB, S (f32):  248.53 MiB\n")
+    f = sw.parse_load_log(text)
+    assert f.rs_mib == {"ROCm0": 272.53}
+    assert f.kv_mib == {} and f.compute_mib == {}
+    r = sw.ArmResult("4", {}, ok=True, facts=f)
+    data = json.loads(sw.results_to_json([r], {}))
+    assert data["arms"][0]["facts"]["rs_mib"] == {"ROCm0": 272.53}
+
+
 def test_parse_load_log_fit_ctx_reduction() -> None:
     text = ("I common_fit_params_impl: context size reduced from 262144 to 98304 -> need "
             "3000 MiB less memory in total\n")

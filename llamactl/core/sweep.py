@@ -97,8 +97,10 @@ class SweepError(RuntimeError):
 
 _OFFLOADED_RE = re.compile(r"offloaded (\d+)/(\d+) layers to GPU")
 # e.g. "load_tensors:        ROCm0 model buffer size =  6012.34 MiB"; not anchored,
-# so log prefixes (timestamps, level letters) don't break the match.
-_BUFFER_RE = re.compile(r":\s+(\S+) (model|KV|compute) buffer size\s*=\s*([\d.]+) MiB")
+# so log prefixes (timestamps, level letters) don't break the match. RS is the
+# recurrent state of hybrid models ("llama_memory_recurrent: ROCm0 RS buffer size"),
+# one per slot.
+_BUFFER_RE = re.compile(r":\s+(\S+) (model|KV|compute|RS) buffer size\s*=\s*([\d.]+) MiB")
 _FIT_FAIL_RE = re.compile(r"failed to fit params to free device memory: (.+)")
 _FIT_CTX_RE = re.compile(r"context size reduced from (\d+) to (\d+)")
 # The server's own fit projection; unlike llama-fit-params it includes a draft/MTP context.
@@ -113,6 +115,7 @@ class LoadFacts:
     model_mib: dict[str, float] = field(default_factory=dict)
     kv_mib: dict[str, float] = field(default_factory=dict)
     compute_mib: dict[str, float] = field(default_factory=dict)
+    rs_mib: dict[str, float] = field(default_factory=dict)  # recurrent state (hybrid models)
     fit_failure: str | None = None
     fit_ctx_reduced: tuple[int, int] | None = None  # (from, to), --fit trace line
     server_projected_mib: int | None = None  # server's own projection at load
@@ -131,7 +134,8 @@ def parse_load_log(text: str) -> LoadFacts:
         pass
     if m is not None:  # last occurrence wins (a draft model logs its own line first or after)
         facts.offloaded = (int(m.group(1)), int(m.group(2)))
-    targets = {"model": facts.model_mib, "KV": facts.kv_mib, "compute": facts.compute_mib}
+    targets = {"model": facts.model_mib, "KV": facts.kv_mib, "compute": facts.compute_mib,
+               "RS": facts.rs_mib}
     for buf, kind, mib in _BUFFER_RE.findall(text):
         bucket = targets[kind]
         bucket[buf] = bucket.get(buf, 0.0) + float(mib)
