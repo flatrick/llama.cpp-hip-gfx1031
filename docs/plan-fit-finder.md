@@ -163,7 +163,8 @@ the new command on a small model before moving on.
     A re-run reproduces the shape (pp equal across engines at 16k, MTP gain falling with acceptance, `prompt_n` 512 / `cache_n` 16384), not identical t/s: speeds vary between runs (a later depth-0 greedy run gave pp 205.9, tg 38.2, 72/108). The committed files are the exact record.
   - Reading:
     - Depth alone costs little: without MTP, tg goes from 31.4 to 29.9 t/s (−5%) between 0 and 16k.
-    - The MTP gain depends on acceptance, which falls with depth on book text: +25% at depth 0 (67%), about +1% at 16k greedy (41%), −10% at 16k with the config's samplers (31%). With high acceptance (code, structured or repetitive output) MTP can reach up to about 2x.
+    - The MTP gain depends on acceptance: +25% at depth 0 (67%), about +1% at 16k greedy (41%), −10% at 16k with the config's samplers (31%). With high acceptance (code, structured or repetitive output) MTP can reach up to about 2x.
+    - The cause of the acceptance drop is not established. Each depth generates after a different part of the filler (depth 0 follows the opening of Moby Dick, 16k follows text further in), so these runs can't separate depth from harder text. Don't turn MTP off for long contexts on this evidence; see the open question below.
     - Prefill agrees between the engines within 1% at 16k (210.1 vs 209.8), so the server rows mean pp512 on top of the depth.
     - The cache reuse holds: `prompt_n` 512 and `cache_n` 16384 at 16k in every run, also for each of the three re-warmed repetitions.
 
@@ -252,3 +253,8 @@ bytes per element`. Both Qwen 35B-A3B models have 1 nextn layer, 2 KV heads and
   licensed source code as context, plus a request to write or change code. Then
   run `bench` at the same depths with both fillers, server engine against
   llama-bench, to see whether MTP reaches its high-acceptance case (up to ~2x).
+- Does MTP acceptance fall with depth, or with the text? The book runs measured
+  depth 0 and 16k after different passages, so the drop from 67% to 41% may come
+  from either. Control: generate after the same passage at different depths, e.g.
+  put the 16k passage at depth 0 (or fill the cache with unrelated text before the
+  depth-0 passage), and compare acceptance. Add this to the coding-task runs above.
