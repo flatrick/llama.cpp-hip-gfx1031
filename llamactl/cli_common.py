@@ -123,3 +123,47 @@ def make_projector(ctx: ModelContext, facts: ModelFacts, binary: str | None = No
     if not exe:
         raise CliError("llama-fit-params not found in PATH (it ships with llama.cpp)")
     return Projector(exe, facts.path, backend=ctx.backend)
+
+
+# ── registered builds (A/B) ───────────────────────────────────────────────────
+
+def registry_path(repo_root: Path) -> Path:
+    return repo_root / "state" / "registry.toml"
+
+
+def find_artifact(artifacts: list[Any], spec: str) -> Any:
+    """Match a build by sha prefix (≥7 chars), build tag (b13019), requested ref
+    (tag:b13019, latest-tag) or image tag. Raises CliError when 0 or >1 match."""
+    hits = [a for a in artifacts
+            if (len(spec) >= 7 and a.sha.startswith(spec)) or spec in
+            (a.build_number, a.requested_ref, a.image_tag, f"tag:{a.build_number}")]
+    if len(hits) == 1:
+        return hits[0]
+    if not hits:
+        raise CliError(f"no registered build matches {spec!r} (see `llamactl builds`)")
+    listing = ", ".join(f"{a.target} {a.sha[:12]}" for a in hits)
+    raise CliError(f"{spec!r} matches several builds: {listing}; use a longer sha")
+
+
+@dataclass(frozen=True)
+class BuildTools:
+    """What a registered build provides for the measuring commands."""
+    mode: str                     # native | container
+    server: str | None            # native llama-server path
+    image: str | None             # container image tag
+    fit_params: str | None        # llama-fit-params from the same build, if built
+    bench: str | None             # llama-bench from the same build, if built
+    label: str
+
+
+def build_tools(repo_root: Path, spec: str) -> BuildTools:
+    from llamactl.core.registry import load_registry
+    a = find_artifact(load_registry(registry_path(repo_root)), spec)
+    label = f"{a.target} {a.build_number or a.sha[:12]}"
+    if a.image_tag:
+        return BuildTools("container", None, a.image_tag, None, None, label)
+    server = Path(a.binary_path)
+    sib = {t: (str(server.with_name(t)) if server.with_name(t).exists() else None)
+           for t in ("llama-fit-params", "llama-bench")}
+    return BuildTools("native", str(server), None, sib["llama-fit-params"],
+                      sib["llama-bench"], label)
