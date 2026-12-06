@@ -32,7 +32,11 @@ context: |
   - `python -m llamactl plan MODEL`: instant projection via `llama-fit-params -fit off`;
     bisects n_cpu_moe / ctx against budget = total - used now - reserve_gb.
   - `python -m llamactl sweep ctx|moe|fit MODEL`: real launches; measures the server's
-    own VRAM and GTT (fdinfo), granted ctx (/props), tok/s, MTP draft acceptance.
+    own VRAM and GTT (fdinfo), granted ctx (/props), tok/s, MTP draft acceptance;
+    `--fill PCT` re-measures after filling the context.
+  - `python -m llamactl bench MODEL`: llama-bench pp/tg tok/s at context depths
+    (speed only; no speculative decoding).
+  - Results: `results/<model>/<UTC>-<kind>.json` with build/GPU evidence.
   - `python run.py --model MODEL`: start a config (native; --container for images).
   - Configs: `configs/llamactl.toml` (reserve_gb, defaults) and
     `configs/models/<id>.toml`, whose keys are llama-server flags

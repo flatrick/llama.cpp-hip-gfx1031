@@ -72,6 +72,27 @@ The model VRAM budget SHALL be `total VRAM - VRAM in use now - reserve_gb`, read
 - WHEN the server process exits before `/health` reports ready
 - THEN the arm is `fail`, the error contains the tail of the server log, and the server is stopped
 
+### Requirement: Fill measurement
+With `--fill PCT`, each loaded arm SHALL send a prompt sized with the server's `/tokenize` to about PCT% of the granted context (below it by the generation budget and a safety margin), and SHALL record the processed prompt tokens, prefill and generation speed, and the server's VRAM and GTT afterwards. GTT growth during the fill SHALL count toward `spill?`, and fill-time VRAM SHALL count against the budget.
+
+#### Scenario: Spill only visible after filling
+- WHEN GTT is flat after load but grows by more than 0.25 GiB after the fill
+- THEN the arm's verdict is `spill?`
+
+### Requirement: Speed at context depths via llama-bench
+`llamactl bench` SHALL run `llama-bench` with the model's placement, KV and batch settings mapped to llama-bench flags, at the requested depths, SHALL accept several `n_cpu_moe` or KV values in one run, SHALL stream one row per test from `-o jsonl`, and SHALL state when settings it cannot express (speculative decoding) are present.
+
+#### Scenario: Compare offload values in one run
+- WHEN `bench` is given `--n-cpu-moe 30 33`
+- THEN llama-bench is invoked once with `-ncmoe 30,33` and the summary has a line per value and depth
+
+### Requirement: Results store
+`plan`, `sweep` and `bench` SHALL write `results/<model>/<UTC timestamp>-<kind>.json` unless `--no-save` is given, containing the resolved settings, the results, and evidence of what was measured: llama.cpp build and commit, GPU targets, kernel, ROCm version and GPU memory in use before the run. Two results in the same second SHALL NOT overwrite each other.
+
+#### Scenario: Saved plan carries evidence
+- WHEN `plan` completes without `--no-save`
+- THEN a `-plan.json` file exists for the model containing `environment`, `gpu_before`, `settings` and `rows`
+
 ### Requirement: Native ROCm GPU-target handling
 Native ROCm launches SHALL set `HSA_OVERRIDE_GFX_VERSION=10.3.0` only when the binary and its linked `libggml-hip` contain no gfx1031 code, and SHALL leave an override already present in the environment untouched.
 
