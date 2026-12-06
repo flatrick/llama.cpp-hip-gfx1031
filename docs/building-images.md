@@ -42,6 +42,25 @@ unaffected because it doesn't build the Vulkan backend (`-DGGML_HIP=ON`, no
 > matching Ubuntu package to `Dockerfile.vulkan`. The native-build toolchain check
 > lives in `detect_native_toolchain()` in `llamactl/core/builds.py`.
 
+### ROCm: don't install Ubuntu's HIP/hipBLAS packages
+
+`rocm/dev-ubuntu-26.04` ships ROCm 10.2 with hipBLAS and rocBLAS already
+installed under `/opt/rocm` (`amdrocm-blas-dev10.2`: headers, libraries, CMake
+configs, and rocBLAS kernels per GPU, gfx103x included). ROCm 10 package names
+start with `amdrocm-`; the old `hipblas-dev` name is gone.
+
+Ubuntu's own `libhipblas-dev` (7.1.0 in 26.04's universe) depends on Ubuntu's
+HIP packages, which install headers into `/usr/include/hip`. ROCm's clang then
+finds those headers, and every HIP file fails to compile:
+
+```
+/usr/include/hip/amd_detail/amd_hip_bf16.h:1671:27: error: use of undeclared identifier '__ocml_exp10_f32'
+```
+
+`Dockerfile.rocm` therefore installs no HIP or BLAS packages. If a hipBLAS
+component is ever missing, install the matching `amdrocm-*` package from the
+ROCm repo, never Ubuntu's `libhip*`/`libamdhip*`.
+
 ## Docker layer caching ("why did the build skip?")
 
 Rebuilding an image from an **unchanged** source ref finishes in ~1 second with
