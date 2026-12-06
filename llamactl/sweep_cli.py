@@ -85,6 +85,8 @@ def _row(r: sw.ArmResult) -> str:
     notes = []
     if r.clamped:
         notes.append(f"asked {r.requested_ctx}, got {r.granted_ctx}")
+    if r.facts.server_projected_mib is not None:
+        notes.append(f"server projected {r.facts.server_projected_mib / 1024:.2f} GiB")
     cpu = r.facts.cpu_model_mib()
     if cpu > 0:
         notes.append(f"{cpu / 1024:.2f} GiB weights on CPU")

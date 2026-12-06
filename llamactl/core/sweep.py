@@ -94,6 +94,8 @@ _OFFLOADED_RE = re.compile(r"offloaded (\d+)/(\d+) layers to GPU")
 _BUFFER_RE = re.compile(r":\s+(\S+) (model|KV|compute) buffer size\s*=\s*([\d.]+) MiB")
 _FIT_FAIL_RE = re.compile(r"failed to fit params to free device memory: (.+)")
 _FIT_CTX_RE = re.compile(r"context size reduced from (\d+) to (\d+)")
+# The server's own fit projection; unlike llama-fit-params it includes a draft/MTP context.
+_SERVER_PROJ_RE = re.compile(r"projected to use (\d+) MiB of device memory")
 
 
 @dataclass
@@ -106,10 +108,13 @@ class LoadFacts:
     compute_mib: dict[str, float] = field(default_factory=dict)
     fit_failure: str | None = None
     fit_ctx_reduced: tuple[int, int] | None = None  # (from, to), --fit trace line
+    server_projected_mib: int | None = None  # server's own projection at load
 
     def cpu_model_mib(self) -> float:
-        """Model weights held in host memory (CPU / CPU_Mapped buffers)."""
-        return sum(v for k, v in self.model_mib.items() if k.upper().startswith("CPU"))
+        """Model weights held in host memory: CPU / CPU_Mapped buffers, and the
+        pinned `<backend>_Host` buffer (e.g. ROCm_Host) that n_cpu_moe experts use."""
+        return sum(v for k, v in self.model_mib.items()
+                   if k.upper().startswith("CPU") or k.endswith("_Host"))
 
 
 def parse_load_log(text: str) -> LoadFacts:
@@ -126,6 +131,9 @@ def parse_load_log(text: str) -> LoadFacts:
     fail = _FIT_FAIL_RE.search(text)
     if fail:
         facts.fit_failure = fail.group(1).strip()
+    proj = _SERVER_PROJ_RE.search(text)
+    if proj:
+        facts.server_projected_mib = int(proj.group(1))
     reduced = _FIT_CTX_RE.findall(text)
     if reduced:
         facts.fit_ctx_reduced = (int(reduced[-1][0]), int(reduced[-1][1]))

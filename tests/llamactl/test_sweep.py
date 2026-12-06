@@ -37,6 +37,21 @@ def test_parse_load_log_buffers_and_layers() -> None:
     assert f.fit_failure is None
 
 
+def test_parse_load_log_real_rocm_host_buffers() -> None:
+    # verbatim from a native b13022 sweep of Qwen3.6-35B-A3B-MTP with n_cpu_moe = 34
+    text = """\
+0.00.882.251 I common_params_fit_impl: projected to use 7029 MiB of device memory vs. 12066 MiB of free device memory
+0.08.918.299 I load_tensors: offloaded 42/42 layers to GPU
+0.08.918.302 I load_tensors:        ROCm0 model buffer size =  6267.16 MiB
+0.08.918.303 I load_tensors:    ROCm_Host model buffer size = 19623.31 MiB
+0.31.341.939 I llama_kv_cache:      ROCm0 KV buffer size =   170.00 MiB
+0.31.358.928 I sched_reserve:      ROCm0 compute buffer size =   440.00 MiB
+"""
+    f = sw.parse_load_log(text)
+    assert f.cpu_model_mib() == pytest.approx(19623.31)
+    assert f.server_projected_mib == 7029 and f.offloaded == (42, 42)
+
+
 def test_parse_load_log_tolerates_prefixes_and_fit_warning() -> None:
     text = ("0.01.234.567 I load_tensors:        ROCm0 model buffer size =  10.00 MiB\n"
             "W common_fit_params: failed to fit params to free device memory: "
