@@ -276,6 +276,16 @@ the configs carry them per model and per preset.
 | `spec_type = "draft-mtp"` | -- | ↑↑ (if accepted) | ↑ |
 | `parallel` ↑ (not unified) | -- | -- | ↑↑ |
 
+To measure it, `python -m llamactl bench MODEL` times both at context depths.
+With speculative decoding (`spec_type`, `model_draft`) it uses the server
+engine: `llama-server` with the config's own settings, so generation includes
+the MTP speed-up and each depth reports the draft acceptance. Acceptance depends
+on the text being continued, so deep prompts are natural prose (public-domain
+novels), not a repeated sentence. The default greedy sampling repeats exactly;
+`--samplers config` gives the number for the config's samplers.
+`--engine llama-bench` shows the same model without MTP, so running both shows
+the MTP gain per depth.
+
 ---
 
 ## Finding settings for a model
@@ -296,7 +306,7 @@ in one go. By hand:
    - granted context (not `clamped`);
    - `tg t/s`.
 5. `python -m llamactl bench MODEL --n-cpu-moe ...` to see how much speed each
-   offload step costs at the depths you use.
+   offload step costs at the depths you use (MTP included for MTP configs).
 6. Write the result into `configs/models/<id>.toml`. Each step's numbers are
    in `results/<model>/`.
 

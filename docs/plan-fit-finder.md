@@ -132,6 +132,14 @@ the new command on a small model before moving on.
     - plan 31 → 31 `ok` (9.30 GiB), 30 `over` (9.84 GiB);
     - bench: tg 32.5 t/s at 0, 29.1 t/s at 32k without MTP (the sweep measured 40.9 t/s with MTP).
 
+- **Bench server engine** (OpenSpec change `bench-server-engine`, implemented 2026-12-06, not yet measured on the GPU):
+  - `bench --engine auto|server|llama-bench`; auto uses the server engine for `spec_type` / `model_draft`;
+  - server engine: one launch per variant, append-only token prompts on `/completion`, pp/tg per depth, MTP acceptance, VRAM/GTT, `cache miss` and `filler_wrapped` flags;
+  - `--samplers greedy|config`; default depths 0, 16k doubling up to 80% of the granted context;
+  - `find` step 3 uses the same engine choice and records `bench_engine`;
+  - `sweep --fill` and the server engine fill with public-domain novels (`llamactl/data/filler-sources.toml`), not the repeated sentence.
+  - Still to do on the GPU: the filler's token count, and server vs llama-bench curves on Qwen3.6-35B-A3B-MTP.
+
 ## MTP memory: what llama-fit-params misses (measured 2026-12-06)
 
 Two memory-only sweeps of Qwen3.6-35B-A3B-MTP UD-Q5_K_XL on b13022 (native),

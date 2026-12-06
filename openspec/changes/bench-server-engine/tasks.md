@@ -5,8 +5,8 @@ group unless a group's tasks have different purposes.
 
 ## 1. Bundled filler text
 
-- [ ] 1.1 Add `llamactl/data/filler-sources.toml` listing the seven books (eBook id, title, URL, filler position or none, sha256 of the normalized body), as in design decision 3. Compute the hashes from the copies already in `public-domain/`. Verify that a test loads the manifest and checks that the filler order is Moby Dick, Dracula, Frankenstein, Jekyll and Hyde.
-- [ ] 1.2 Add `llamactl/core/filler.py`:
+- [x] 1.1 Add `llamactl/data/filler-sources.toml` listing the seven books (eBook id, title, URL, filler position or none, sha256 of the normalized body), as in design decision 3. Compute the hashes from the copies already in `public-domain/`. Verify that a test loads the manifest and checks that the filler order is Moby Dick, Dracula, Frankenstein, Jekyll and Hyde.
+- [x] 1.2 Add `llamactl/core/filler.py`:
   - body normalization: the text between the `*** START OF` and `*** END OF` markers, with LF line endings;
   - a cache lookup in `public-domain/` by eBook id, downloading any missing book (injectable fetcher);
   - hash check with a warning, and the filler sha256;
@@ -18,20 +18,20 @@ group unless a group's tasks have different purposes.
 
 ## 2. Shared server-request helpers (refactor, no behaviour change)
 
-- [ ] 2.1 Move `/tokenize` counting, `timings` parsing (`prompt_n`, `prompt_per_second`, `predicted_per_second`, `draft_n`, `draft_n_accepted`, `cache_n`) and the fill-prompt builder out of `core/sweep.py` into a shared module that `sweep.py` imports. Verify that the existing `tests/llamactl/test_sweep.py` passes unchanged, plus new tests for `cache_n` parsing.
-- [ ] 2.2 Switch `sweep --fill` to the bundled filler (design decision 3). Verify that sweep fill tests use the new text and that the README's `--fill` description still matches.
+- [x] 2.1 Move `/tokenize` counting, `timings` parsing (`prompt_n`, `prompt_per_second`, `predicted_per_second`, `draft_n`, `draft_n_accepted`, `cache_n`) and the fill-prompt builder out of `core/sweep.py` into a shared module that `sweep.py` imports. Verify that the existing `tests/llamactl/test_sweep.py` passes unchanged, plus new tests for `cache_n` parsing.
+- [x] 2.2 Switch `sweep --fill` to the bundled filler (design decision 3). Verify that sweep fill tests use the new text and that the README's `--fill` description still matches.
 
 ## 3. Server engine core (`llamactl/core/serverbench.py`)
 
-- [ ] 3.1 Implement default depths (0, 16384 doubling below `int(0.8 × granted) − N − M`, plus the cap) and the printed depth plan. Verify with unit tests covering the spec scenarios for 262144 (→ 0, 16384, 32768, 65536, 131072, 209075) and 16384 (→ 0, 12467).
-- [ ] 3.2 Implement the measurement loop on a fake `SweepEnv`:
+- [x] 3.1 Implement default depths (0, 16384 doubling below `int(0.8 × granted) − N − M`, plus the cap) and the printed depth plan. Verify with unit tests covering the spec scenarios for 262144 (→ 0, 16384, 32768, 65536, 131072, 209075) and 16384 (→ 0, 12467).
+- [x] 3.2 Implement the measurement loop on a fake `SweepEnv`:
   - one launch per variant with `parallel = 1`;
   - ascending depths, each a warm request `T[0:d]` (`n_predict: 1`) then a measure request `T[0:d+N]` (`n_predict: M`, `ignore_eos: true`, `cache_prompt: true`);
   - granted ctx read from `/props`;
   - the server stopped in `finally`.
 
   Verify with fake-server tests: depths reuse the cached prefix (`prompt_n` = N), and the server is stopped on success, on error and on `KeyboardInterrupt`, with partial rows returned.
-- [ ] 3.3 Fill in the row evidence:
+- [x] 3.3 Fill in the row evidence:
   - acceptance from `draft_n_accepted` / `draft_n`;
   - `cache_n`;
   - VRAM/GTT snapshot after the measure request;
@@ -39,19 +39,19 @@ group unless a group's tasks have different purposes.
   - the `filler_wrapped` flag.
 
   Verify with unit tests for the acceptance and cache-miss spec scenarios.
-- [ ] 3.4 Implement sampling modes: greedy sends `temperature: 0` with 1 rep by default; `config` sends no sampler fields, with 3 reps by default and mean ± stddev; `--reps` overrides. Verify with unit tests that inspect the fake server's request payloads and the aggregated rows.
-- [ ] 3.5 Run one launch per value for several `n_cpu_moe` / KV values. Verify with a unit test: two values → two launches → rows tagged per value.
+- [x] 3.4 Implement sampling modes: greedy sends `temperature: 0` with 1 rep by default; `config` sends no sampler fields, with 3 reps by default and mean ± stddev; `--reps` overrides. Verify with unit tests that inspect the fake server's request payloads and the aggregated rows.
+- [x] 3.5 Run one launch per value for several `n_cpu_moe` / KV values. Verify with a unit test: two values → two launches → rows tagged per value.
 
 ## 4. `llamactl bench` CLI
 
-- [ ] 4.1 Add `--engine auto|server|llama-bench`, `--samplers greedy|config` and `--reps` to `bench_cli.py`, with engine selection (`spec_type` not `none`, or `model_draft` → server). Verify with `tests/llamactl/test_bench_cli.py` cases for the auto choice on MTP and plain settings, and for the explicit override.
-- [ ] 4.2 Server-engine summary: columns depth, pp t/s, tg t/s, accept, VRAM, GTT and flags, plus a header naming the engine and sampler mode. Results JSON: `engine`, `samplers` and per-depth rows; a missing `engine` in old files reads as `llama-bench`. Verify with summary and results tests (`test_bench_cli.py`, `test_results.py`).
-- [ ] 4.3 Document `--engine`, `--samplers` and the default depths in README (bench section) and AGENTS.md (bench line: "MTP-aware via server engine"), and update the tuning guide's speed paragraph. Verify that the documented commands match `python -m llamactl bench --help`.
+- [x] 4.1 Add `--engine auto|server|llama-bench`, `--samplers greedy|config` and `--reps` to `bench_cli.py`, with engine selection (`spec_type` not `none`, or `model_draft` → server). Verify with `tests/llamactl/test_bench_cli.py` cases for the auto choice on MTP and plain settings, and for the explicit override.
+- [x] 4.2 Server-engine summary: columns depth, pp t/s, tg t/s, accept, VRAM, GTT and flags, plus a header naming the engine and sampler mode. Results JSON: `engine`, `samplers` and per-depth rows; a missing `engine` in old files reads as `llama-bench`. Verify with summary and results tests (`test_bench_cli.py`, `test_results.py`).
+- [x] 4.3 Document `--engine`, `--samplers` and the default depths in README (bench section) and AGENTS.md (bench line: "MTP-aware via server engine"), and update the tuning guide's speed paragraph. Verify that the documented commands match `python -m llamactl bench --help`.
 
 ## 5. `llamactl find` step 3
 
-- [ ] 5.1 Make `find_cli.py` step 3 use the same engine selection and print the server-engine summary for MTP winners. Its existing `--depths` / `--no-bench` still apply, and the payload records the engine. Verify with a `tests/llamactl/test_find_cli.py` case covering the spec scenario "MTP winner is timed through the server", plus the existing find tests.
-- [ ] 5.2 Update the README `find` section and the `docs/plan-fit-finder.md` progress for the new step 3. Verify that the README example output matches the new summary format.
+- [x] 5.1 Make `find_cli.py` step 3 use the same engine selection and print the server-engine summary for MTP winners. Its existing `--depths` / `--no-bench` still apply, and the payload records the engine. Verify with a `tests/llamactl/test_find_cli.py` case covering the spec scenario "MTP winner is timed through the server", plus the existing find tests.
+- [x] 5.2 Update the README `find` section and the `docs/plan-fit-finder.md` progress for the new step 3. Verify that the README example output matches the new summary format.
 
 ## 6. Integration check on the GPU
 
@@ -60,6 +60,7 @@ group unless a group's tasks have different purposes.
   - pp is near the spike's 188 t/s and tg near 36 t/s at 16k;
   - acceptance is reported;
   - the saved `-bench.json` has `engine: server`.
+  - re-warmed repetitions (design decision 1, step 3): with `--samplers config` (3 reps), the 16384 row in the saved `-bench.json` has `rep_prompt_n` = [512, 512, 512] and `rep_cache_n` ≥ 16384 for every repetition, and is not flagged `cache miss`. If it is flagged, record `prompt_n` / `cache_n` and settle the open question in design.md's Risks.
 - [ ] 6.2 Run the same command with `--engine llama-bench` and record both curves (MTP gain per depth) in `docs/plan-fit-finder.md` Progress. Verify that the numbers in the doc match the saved results files.
 
 ## Workflow follow-up

@@ -60,8 +60,17 @@ each depth `d` in ascending order:
    `timings`: pp from `prompt_per_second` over `prompt_n` (expected N), tg from
    `predicted_per_second`, acceptance from `draft_n_accepted / draft_n`, and the
    cache check from `cache_n`.
-3. **Repeat** the measure request for `--reps` > 1. The checkpoint rollback makes
-   repeats cheap, as row 3 of the spike shows.
+3. **Repeat** for `--reps` > 1: each repetition re-sends the warm request
+   `T[0:d]` first, then the measure request. At depth 0 a repeat is sent with
+   `cache_prompt: false`. A pp sample counts only when `prompt_n == N`.
+
+   *Changed during implementation.* The plan was to repeat the identical
+   measure request. Row 3 of the spike shows why that doesn't work: an identical
+   repeat reprocesses only about 4 tokens, so its `prompt_per_second` times 4
+   tokens, not `pp<N>`, and a mean ± stddev over reps would mix the two.
+   Re-warming makes every repetition process N new tokens on top of d cached
+   ones. If the server can't roll back to d, decision 2's guard (`prompt_n` > N
+   or `cache_n` < d) marks the row `cache miss` instead of reporting a wrong pp.
 4. **Snapshot** VRAM/GTT (fdinfo) after the measure request.
 
 Depth 0 skips the warm step. The next depth's warm request diverges from the
@@ -194,6 +203,14 @@ may grant less than requested.
   and the result's filler hash keeps comparisons honest. A removed URL means
   re-pinning to a mirror. The books are public domain, so any faithful copy
   works.
+- [Re-warmed repetitions may not resume exactly at d] → **Open question for the
+  GPU validation (6.x).** The re-warm needs a context checkpoint at or before d.
+  If llama.cpp's checkpoint for the warm prompt lands a few tokens before d (the
+  spike's identical repeat reprocessed 4 tokens), each re-warmed measure
+  processes N + a few tokens, and the row is flagged `cache miss` with no pp.
+  The default greedy mode (1 rep) isn't affected. If 6.x shows this, the options
+  are to accept `prompt_n` slightly above N, or to take pp from the first
+  repetition only and aggregate tg over all of them.
 - [First run needs network] → It's a one-off ~3 MB download, cached in
   `public-domain/`. A user can also drop the files there by hand.
 

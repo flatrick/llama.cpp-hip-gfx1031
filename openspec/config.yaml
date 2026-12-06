@@ -34,8 +34,13 @@ context: |
   - `python -m llamactl sweep ctx|moe|fit MODEL`: real launches; measures the server's
     own VRAM and GTT (fdinfo), granted ctx (/props), tok/s, MTP draft acceptance;
     `--fill PCT` re-measures after filling the context.
-  - `python -m llamactl bench MODEL`: llama-bench pp/tg tok/s at context depths
-    (speed only; no speculative decoding).
+  - `python -m llamactl bench MODEL [--engine auto|server|llama-bench]
+    [--samplers greedy|config] [--reps N]`: pp/tg tok/s at context depths. The
+    server engine times through llama-server with the public-domain book filler
+    as prompt, so MTP/draft decoding counts, and reports draft acceptance and
+    VRAM/GTT per depth; `auto` picks it when `spec_type`/`model_draft` is set,
+    otherwise llama-bench. Default depths: 0, then 16k doubling up to 80% of the
+    granted ctx.
   - `python -m llamactl find MODEL --ctx N [--fill PCT] [--write]`: plan picks a
     candidate, real launches step to the best `ok` setting, bench times it;
     --write stores the tuned keys in the model TOML.
