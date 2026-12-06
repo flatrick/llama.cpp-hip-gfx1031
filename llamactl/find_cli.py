@@ -4,7 +4,9 @@
    target context; dense: largest context) against the live budget.
 2. confirm: real launches step from the candidate until the best setting that
    measures `ok` (optionally after `--fill`).
-3. bench: llama-bench speed of the winner at context depths.
+3. bench: speed of the winner at context depths, with the engine its settings
+   call for (`bench --engine auto`): llama-server when it uses speculative
+   decoding (MTP acceptance included), else llama-bench.
 4. report the winning keys; `--write` stores them in the model's TOML.
 """
 from __future__ import annotations
@@ -15,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from llamactl.bench_cli import default_depths, summary
+from llamactl.bench_cli import default_depths, server_header, server_payload, server_summary, summary
 from llamactl.cli_common import (
     CliError,
     add_budget_args,
@@ -30,6 +32,7 @@ from llamactl.cli_common import (
 from llamactl.core import bench as bn
 from llamactl.core import find as fd
 from llamactl.core import results as results_store
+from llamactl.core import serverbench as sb
 from llamactl.core import sweep as sw
 from llamactl.core.config_edit import load_doc, save_doc, set_value, value_to_literal
 from llamactl.core.project import ProjectionError, max_ctx, min_n_cpu_moe
@@ -48,7 +51,7 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
                    help="confirm each arm after filling PCT%% of the context (slow, safest)")
     p.add_argument("--extra", type=float, metavar="GIB",
                    help="projection margin override (see `plan`)")
-    p.add_argument("--no-bench", action="store_true", help="skip the llama-bench step")
+    p.add_argument("--no-bench", action="store_true", help="skip the speed step")
     p.add_argument("--depths", type=int, nargs="+", metavar="N", help="bench depths")
     p.add_argument("--write", action="store_true",
                    help="write the winning settings into configs/models/<id>.toml")
@@ -180,8 +183,12 @@ def run(args: argparse.Namespace) -> int:
     # 3. speed
     rows: list[bn.BenchRow] = []
     exe = bench_bin
-    if not args.no_bench and exe and mode == "native":
-        wset = {**base, **winner}
+    wset = {**base, **winner}
+    engine = bn.select_engine(wset)
+    payload["bench_engine"] = engine
+    if not args.no_bench and engine == "server":
+        _server_speed(args, env, wset, ctx.global_cfg.port, payload)
+    elif not args.no_bench and exe and mode == "native":
         depths = args.depths or default_depths(wset, 512, 128, facts.ctx_train)
         argv = bn.bench_argv(wset, depths=depths, n_prompt=512, n_gen=128, reps=2,
                              n_layers=facts.block_count)
@@ -213,6 +220,29 @@ def run(args: argparse.Namespace) -> int:
         print("  add --write to store this in the model config")
     _save(args, ctx.model.id, payload, budget)
     return 0
+
+
+def _server_speed(args: argparse.Namespace, env: sw.SweepEnv, wset: dict[str, Any], port: int,
+                  payload: dict[str, Any]) -> None:
+    """Step 3 for speculative-decoding winners: the bench server engine (greedy,
+    one rep), so the speed includes MTP and its acceptance."""
+    opts = sb.ServerBenchOptions(depths=args.depths, load_timeout_s=args.load_timeout)
+    print(f"\n3. speed (llama-server; {server_header(opts.samplers, opts.effective_reps)}):")
+    try:
+        book = load_filler(args.repo_root)
+    except CliError as exc:
+        print(f"skipped: {exc}", file=sys.stderr)
+        return
+    try:
+        res = sb.run_server_bench(env, wset, sb.variants(), port, opts, book)
+    except sw.SweepError as exc:
+        print(f"bench failed: {exc}", file=sys.stderr)
+        return
+    for line in server_summary(res, opts.samplers, opts.effective_reps)[1:]:
+        print(line)
+    sp = server_payload(res, opts.samplers, opts.effective_reps)
+    payload["bench"] = sp["rows"]
+    payload["bench_server"] = {k: v for k, v in sp.items() if k not in ("rows", "engine")}
 
 
 def _save(args: argparse.Namespace, model_id: str, payload: dict[str, Any], budget: Any) -> None:
