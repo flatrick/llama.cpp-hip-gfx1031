@@ -69,6 +69,16 @@ def test_normalize_ref() -> None:
     assert builds_cli.normalize_ref("b13100") == "tag:b13100"
     assert builds_cli.normalize_ref("branch:master") == "branch:master"
     assert builds_cli.normalize_ref("latest-tag") == "latest-tag"
+    sha = "1579b02545274244eb159d204218d8dfab37baf0"
+    assert builds_cli.normalize_ref(sha) == f"commit:{sha}"
+    assert builds_cli.normalize_ref(sha.upper()) == f"commit:{sha}"
+    assert builds_cli.normalize_ref(f"commit:{sha}") == f"commit:{sha}"
+
+
+@pytest.mark.parametrize("ref", ["1579b02", "commit:1579b025452742"])
+def test_normalize_ref_rejects_short_sha(ref: str) -> None:
+    with pytest.raises(CliError, match="full 40-character SHA"):
+        builds_cli.normalize_ref(ref)
 
 
 def _ns(tmp_path: Path, **kw) -> argparse.Namespace:

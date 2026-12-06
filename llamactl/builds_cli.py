@@ -19,12 +19,14 @@ from llamactl.core.registry import load_registry
 
 TARGETS = ("rocm-native", "vulkan-native", "rocm-image", "vulkan-image")
 _BARE_TAG = re.compile(r"^b\d+$")
+_FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
+_SHORT_SHA = re.compile(r"^[0-9a-f]{7,39}$")
 
 
 def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
     b = sub.add_parser("build", help="build another llama.cpp revision for A/B tests")
-    b.add_argument("ref", help="b13100 | tag:NAME | branch:NAME | commit:SHA | latest-tag | "
-                               "submodule")
+    b.add_argument("ref", help="b13100 | tag:NAME | branch:NAME | commit:SHA or a full "
+                               "40-char SHA | latest-tag | submodule")
     b.add_argument("--target", choices=TARGETS,
                    help="default: <default_backend>-native")
     b.add_argument("--no-cache", action="store_true", help="image builds: rebuild every layer")
@@ -38,7 +40,16 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
 
 
 def normalize_ref(ref: str) -> str:
-    return f"tag:{ref}" if _BARE_TAG.match(ref) else ref
+    """Accept shorthands: `b13100` → tag:b13100, a full SHA → commit:<sha>."""
+    if _BARE_TAG.match(ref):
+        return f"tag:{ref}"
+    if _FULL_SHA.match(ref.lower()):
+        return f"commit:{ref.lower()}"
+    bare = ref.removeprefix("commit:")
+    if _SHORT_SHA.match(bare.lower()):
+        raise CliError(f"{ref!r} looks like a short commit SHA; the source is fetched "
+                       "shallowly, so give the full 40-character SHA")
+    return ref
 
 
 def run_build_cmd(args: argparse.Namespace) -> int:
