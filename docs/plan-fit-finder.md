@@ -251,14 +251,15 @@ bytes per element`. Both Qwen 35B-A3B models have 1 nextn layer, 2 KV heads and
   MTP acceptance. `parallel-slots` only covers this at one depth (the sweep's
   speed request and `--fill`); it leaves `bench` single-slot.
 - **Concurrent speed with code** (decided 2026-12-06). The first `sweep slots`
-  numbers (4 slots: ~42 t/s total, ~10.5 per agent; see the tuning guide) used
-  the book filler, where MTP acceptance is low (~64–68%). Repeat the 1-slot vs
-  2+-slot comparison once the coding-task filler exists (open question below),
-  since MTP helps most on code. Run it with `sweep slots --slots 1 2 4`, with and
+  numbers (4 slots: ~42 t/s total, ~10.5 per agent; see the tuning guide) come
+  from the sweep speed request: a short new Python function at ~2k depth (~70%
+  acceptance), not book text. Repeat the 1-slot vs 2+-slot comparison once the
+  code filler exists (open question below), to cover code at depth. Run it with `sweep slots --slots 1 2 4`, with and
   without `--fill`, and later with `bench` on all slots. Include
-  `spec_draft_n_max` 2, 3 and 4: on book text 2 was fastest (accepted count flat
-  at ~95/160 as drafts grew; tuning guide), and the `agents-4` preset of
-  `qwen4-35b-a3b-mtp` uses 3 as a bet on code that this run must confirm.
+  `spec_draft_n_max` 2, 3 and 4: on that short function 2 was fastest (accepted
+  count flat at ~95/160 as drafts grew; tuning guide), and the `agents-4` preset
+  of `qwen4-35b-a3b-mtp` uses 3 as a bet on other code work (continuation and
+  edits at depth) that this run must confirm or reverse.
 
 ## Open questions
 

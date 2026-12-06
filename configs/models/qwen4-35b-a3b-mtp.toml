@@ -70,10 +70,11 @@ reasoning_budget = 0
 
 # 4 agents × 32k each (split KV): 9.14 GiB, ok with n_cpu_moe = 34
 # (results/qwen4-35b-a3b-mtp/20261206T172435Z-sweep-slots.json).
-# spec_draft_n_max = 3 is a bet on code: on book text it cost 12% at 4 slots
-# vs 2 (39.0 vs 44.2 t/s total), but allows 4 tokens per step instead of 3 when
-# drafts land (…20261206T173631Z / 173807Z-sweep-slots.json). Re-check with the
-# code filler (docs/plan-fit-finder.md, Later changes).
+# spec_draft_n_max = 3 is a bet on code work at depth (continuing, editing):
+# on the sweep's short new-function request it cost 12% at 4 slots vs 2 (39.0
+# vs 44.2 t/s total), but allows 4 tokens per step instead of 3 when drafts
+# land (…20261206T173631Z / 173807Z-sweep-slots.json). Re-check with the code
+# filler (docs/plan-fit-finder.md, Later changes).
 [presets.agents-4]
 parallel = 4
 kv_unified = false

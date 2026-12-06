@@ -268,7 +268,7 @@ column and `bench` per depth. Other types: `none`, `draft-simple`,
 
 **Draft length** (`spec_draft_n_max`, llama-server default 3). Each step yields
 at most n + 1 tokens, so going from 2 to 3 can gain at most about a third, and
-only when the third drafted token is often right. On book text it isn't
+only when the third drafted token is often right. On the `sweep` speed request (about 2k tokens of one repeated sentence, then "write a Python function `merge_spans(spans)` … Output only code"), where the model thinks one sentence and then writes the function, it isn't
 (Qwen4-35B-A3B-MTP, b13022, `n_cpu_moe = 34`, 32k per slot, greedy, 160
 generated tokens per request, one run each):
 
@@ -280,8 +280,12 @@ generated tokens per request, one run each):
 
 The accepted count stays at about 95 of 160 tokens; only the rejected drafts
 grow, so read the accepted count, not the acceptance percentage. VRAM does not
-change. Whether 3 or 4 pays off on code is not measured yet. The model config
-keeps 2 and its `agents-4` preset uses 3 as a bet on code. Evidence:
+change. Whether 3 or 4 pays off on other code work (continuing or editing code
+deep in the context) is not measured yet. The model config keeps 2 and its
+`agents-4` preset uses 3 as a bet on that work. What the speed request
+generates: `results/qwen4-35b-a3b-mtp/20261206T180500Z-probe-speed-sample.txt`
+(one request as `sweep` sends it, and one with thinking off: 71/84 accepted).
+Evidence for the table:
 `results/qwen4-35b-a3b-mtp/20261206T173631Z-sweep-slots.json` (n = 2),
 `…173807Z…` (n = 3), `…173946Z…` (n = 4); re-derive with
 `python -m llamactl sweep slots qwen4-35b-a3b-mtp --slot-ctx 32768 --slots 1 4 --layout split --set spec_draft_n_max=N`.

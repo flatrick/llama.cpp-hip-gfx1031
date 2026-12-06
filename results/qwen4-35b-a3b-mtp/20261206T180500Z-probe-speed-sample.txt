@@ -1,0 +1,6 @@
+=== as sweep sends it (reasoning auto): tg 39.9 t/s, draft 93/130, predicted 160
+reasoning_content: 'The user wants a Python function merge_spans. Output only code.'
+content: '```python\ndef merge_spans(spans):\n    """Merge overlapping (or touching) (start, end) integer spans.\n\n    Returns a new list of (start, end) tuples sorted by start, with any\n    overlapping or adjacent intervals combined into one.\n    """\n    if not spans:\n        return []\n\n    ordered = sorted((in'
+=== thinking off: tg 44.2 t/s, draft 71/84, predicted 114
+reasoning_content: ''
+content: '```python\ndef merge_spans(spans):\n    if not spans:\n        return []\n    sorted_spans = sorted(spans)\n    merged = [list(sorted_spans[0])]\n    for start, end in sorted_spans[1:]:\n        if start <= merged[-1][1]:\n            merged[-1][1] = max(merged[-1][1], end)\n        else:\n            merged.'
