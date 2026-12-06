@@ -372,7 +372,9 @@ tokens before the end of the prompt.
 
 Read with care:
 - With one slot and thinking off, the edit stops early: `add_usage` is four
-  lines, so the fill's tg rests on about 20 verify steps.
+  lines, so the fill's tg rests on about 20 verify steps. The manifest now
+  names functions of at least 1000 characters (`_format_action` for
+  `argparse.py`), so a rerun copies past the 160-token cap.
 - With four slots the fill's decode rate halves and end-to-end throughput is
   2.0 tok/s (321 s wall for 640 tokens), with one request at 0.7 t/s. Likely
   cause, not verified: each request's decode overlaps the other slots'

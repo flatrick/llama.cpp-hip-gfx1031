@@ -9,7 +9,11 @@
 #
 # `edit` is the first line of one function near the start of the file; it must
 # occur exactly once in the file. `sweep --filler code --fill` asks the model to
-# return that function with its first local variable renamed.
+# return that function with its first local variable renamed. Each named
+# function is a plain function or method with an ordinary first local variable,
+# and at least 1000 characters long (about 290 tokens), so copying it outlasts
+# the default 160 generated tokens and the cap, not the function's end, stops
+# the measurement.
 
 [[source]]
 name = "py-argparse.py"
@@ -20,7 +24,7 @@ ref = "v3.13.1"
 path = "Lib/argparse.py"
 url = "https://raw.githubusercontent.com/python/cpython/v3.13.1/Lib/argparse.py"
 sha256 = "a21e8ced677ee3710d7361c39e903819c702668a37f022c0feafb7275f53dead"
-edit = "def add_usage(self, usage, actions, groups, prefix=None):"
+edit = "def _format_action(self, action):"
 
 [[source]]
 name = "c-btree.c"
@@ -42,7 +46,7 @@ ref = "v3.23.8"
 path = "src/types.ts"
 url = "https://raw.githubusercontent.com/colinhacks/zod/v3.23.8/src/types.ts"
 sha256 = "e98b4b517c2552aea380980d5669ea9a88dc40cb2a163a3bb188575aa4ddecc8"
-edit = "function processCreateParams(params: RawCreateParams): ProcessedCreateParams {"
+edit = "_parse(input: ParseInput): ParseReturnType<string> {"
 
 [[source]]
 name = "cpp-llama-vocab.cpp"
@@ -53,7 +57,7 @@ ref = "7f6ead10de4fdc3ddd5028db4de6d1dd3d8694b2"
 path = "src/llama-vocab.cpp"
 url = "https://raw.githubusercontent.com/ggml-org/llama.cpp/7f6ead10de4fdc3ddd5028db4de6d1dd3d8694b2/src/llama-vocab.cpp"
 sha256 = "b8478124a209cf71671ad067ac297935ac13baecdfece64755025e7b5f2760b3"
-edit = "struct llm_tokenizer_spm_session {"
+edit = "void resegment(llm_symbol & symbol, std::vector<llama_token> & output) {"
 
 [[source]]
 name = "py-dataclasses.py"
@@ -75,7 +79,7 @@ ref = "version-3.47.2"
 path = "src/where.c"
 url = "https://raw.githubusercontent.com/sqlite/sqlite/version-3.47.2/src/where.c"
 sha256 = "9cdef84a691149de5bd8a4e63cce770e0db058d96b7614cf528b13abb3cfd703"
-edit = "static int whereOrInsert("
+edit = "static WhereTerm *whereScanNext(WhereScan *pScan){"
 
 [[source]]
 name = "cpp-llama-model-loader.cpp"
@@ -86,7 +90,7 @@ ref = "7f6ead10de4fdc3ddd5028db4de6d1dd3d8694b2"
 path = "src/llama-model-loader.cpp"
 url = "https://raw.githubusercontent.com/ggml-org/llama.cpp/7f6ead10de4fdc3ddd5028db4de6d1dd3d8694b2/src/llama-model-loader.cpp"
 sha256 = "12278e676df787401f9bb32d68b1e643128eb0c1e0ffc8c631d7264d2fb1d166"
-edit = "static std::vector<std::string> llama_get_list_splits(const std::string & path, const int idx, const int n_split) {"
+edit = "bool llama_model_loader::get_arr(const std::string & key, std::vector<T> & result, bool required) {"
 
 [[source]]
 name = "py-typing.py"

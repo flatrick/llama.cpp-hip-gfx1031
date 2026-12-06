@@ -199,6 +199,8 @@ first local variable …". That is mostly copying, like an agent's edit. The
 function is the last manifest anchor that starts at least 6000 characters
 before the end of the filled code, so the whole function is likely in context;
 the row names it and how many tokens before the end of the prompt it starts.
+Each named function is at least 1000 characters long, so the copy runs past
+the 160 generated tokens and measures the full count.
 If the fill is too small to hold even the first anchor, no fill request is sent
 and the row says which `--fill` percentage would be enough. With N slots every
 slot gets the same edit request after its own first line. Without `--fill`,

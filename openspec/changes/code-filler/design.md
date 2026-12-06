@@ -76,7 +76,11 @@ py, c, cpp, py) so shallow and deep depths both see several languages. Total
 
 **4. Edit task by anchors.** Each source names one function (its first line,
 unique in the file), chosen near the start of the file so small fills still
-contain one. The fill picks the last anchor at least 6000 characters before
+contain one. The function is a plain function or method with an ordinary first
+local variable, and at least 1000 characters long (about 290 tokens), so the
+copy outlasts `--max-tokens` and the cap, not the function's end, stops the
+measurement (the first sweep run named a four-line function and measured only
+about 20 verify steps). The fill picks the last anchor at least 6000 characters before
 the end of the prefix, so the whole function is likely in context, and the
 request asks for it back with its first local variable renamed: mostly copying,
 like agent edits. Generation stays at `--max-tokens` (default 160): enough to

@@ -35,8 +35,8 @@ The probe cited by this change is force-added in the commit that adds the change
 ## 7. Verify follow-ups
 
 - [x] 7.1 Delta spec: requirements "Fill draft acceptance" and "Code filler needs a prompt that uses it", each with scenarios and tests; `sweep` checks `--filler` before reading the config
-- [ ] 7.2 Edit anchors: replace the struct (`llama-vocab.cpp`) and the destructuring function (`types.ts`) with plain functions that start with an ordinary local variable; verify each with `grep -c -F`
-- [ ] 7.3 Edit anchors at least 1000 characters long, so the edit copy outlasts the 160-token cap; rule stated in the manifest and in design decision 4
+- [x] 7.2 Edit anchors: replace the struct (`llama-vocab.cpp`) and the destructuring function (`types.ts`) with plain functions that start with an ordinary local variable; verify each with `grep -c -F`
+- [x] 7.3 Edit anchors at least 1000 characters long, so the edit copy outlasts the 160-token cap; rule stated in the manifest and in design decision 4
 
 ## Workflow follow-up
 
