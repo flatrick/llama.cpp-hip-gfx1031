@@ -59,6 +59,7 @@ Plan and progress: `docs/plan-fit-finder.md`.
 - After making code changes, propose the exact command to validate them.
 - Prefer the smallest relevant validation first.
 - If tests fail, summarize the failure before proposing a fix.
+- **Never pipe the output of a run into `tail`, `head` or anything else that drops lines** (tests, pyright, builds, `llamactl` commands, servers, benches, validators). When something goes wrong, the dropped part is often what explains it, and a re-run may not reproduce the error. Keep the full output; if it is long, save it to a file with `tee` and then read or search that file.
 
 ## Safety Rules
 - Treat shell commands as sensitive.
