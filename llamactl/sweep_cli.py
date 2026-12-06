@@ -19,6 +19,7 @@ from llamactl.cli_common import (
     local_model,
     make_projector,
 )
+from llamactl.core import results as results_store
 from llamactl.core import sweep as sw
 from llamactl.core.project import Projector
 
@@ -45,6 +46,7 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
                             "VRAM/GTT and speed at that depth (slow for big contexts)")
         p.add_argument("--fill-timeout", type=float, default=3600.0, metavar="S")
         p.add_argument("--json", type=Path, metavar="PATH", help="also write results as JSON")
+        p.add_argument("--no-save", action="store_true", help="don't write results/")
         p.set_defaults(repo_root=repo_root, func=run)
 
     ctx = kinds.add_parser("ctx", help="VRAM vs context size; largest context inside the budget")
@@ -237,10 +239,16 @@ def run(args: argparse.Namespace) -> int:
     else:
         _print_fit_summary(results, model.id, args.fit_target)
 
-    if args.json:
-        args.json.write_text(sw.results_to_json(results, {
-            "model": model.id, "backend": backend, "mode": mode, "kind": args.sweep_kind,
+    meta = {"model": model.id, "backend": backend, "mode": mode, "kind": args.sweep_kind,
             "budget_gib": budget.gib, "reserve_gib": budget.reserve_gib,
-        }))
+            "fill_pct": args.fill}
+    if args.json:
+        args.json.write_text(sw.results_to_json(results, meta))
         print(f"\nwrote {args.json}")
+    if not args.no_save and results:
+        path = results_store.save(
+            args.repo_root / "results", model.id, f"sweep-{args.sweep_kind}",
+            {**meta, "settings": base, "arms": results},
+            evidence_fn=lambda: results_store.evidence(budget.gpu))
+        print(f"\nsaved {path.relative_to(args.repo_root)}")
     return 0

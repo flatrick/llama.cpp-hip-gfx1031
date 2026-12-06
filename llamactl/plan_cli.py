@@ -26,6 +26,7 @@ from llamactl.cli_common import (
     local_model,
     make_projector,
 )
+from llamactl.core import results
 from llamactl.core.project import (
     Projection,
     ProjectionError,
@@ -54,6 +55,7 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
                    help="margin for memory the projection can't see (default: auto from "
                         "spec_type / mmproj)")
     p.add_argument("--json", type=Path, metavar="PATH", help="also write the plan as JSON")
+    p.add_argument("--no-save", action="store_true", help="don't write results/")
     p.set_defaults(repo_root=repo_root, func=run)
 
 
@@ -137,9 +139,15 @@ def run(args: argparse.Namespace) -> int:
         raise CliError(f"llama-fit-params failed: {exc}") from exc
 
     print(f"\n({proj.calls} llama-fit-params calls)")
+    plan["settings"] = settings
+    plan["fit_params_calls"] = proj.calls
     if args.json:
-        args.json.write_text(json.dumps(plan, indent=2))
+        args.json.write_text(json.dumps(plan, indent=2, default=str))
         print(f"wrote {args.json}")
+    if not args.no_save:
+        path = results.save(args.repo_root / "results", ctx.model.id, "plan", plan,
+                            evidence_fn=lambda: results.evidence(budget.gpu))
+        print(f"saved {path.relative_to(args.repo_root)}")
     return 0
 
 

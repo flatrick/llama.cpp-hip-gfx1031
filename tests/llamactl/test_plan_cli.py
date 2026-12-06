@@ -41,11 +41,12 @@ def _setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, settings: dict[str, 
         9000 / 1024, GpuMem(1.0, 12.0, 0.0), 1.5, fixed=False))
     monkeypatch.setattr(plan_cli, "make_projector", lambda c, f: Projector(
         "/x", gguf, backend="vulkan", runner=_runner))
+    monkeypatch.setattr(plan_cli.results, "evidence", lambda gpu=None: {"environment": {}})
 
 
 def _args(tmp_path: Path, **kw: Any) -> argparse.Namespace:
     base = dict(model="m", backend=None, preset=None, set=[], reserve=None, budget=None,
-                ctx=None, cache=None, extra=None, json=None, repo_root=tmp_path)
+                ctx=None, cache=None, extra=None, json=None, no_save=False, repo_root=tmp_path)
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -89,3 +90,19 @@ def test_plan_dense_compares_cache_types(monkeypatch, tmp_path, capsys) -> None:
     q8 = int(out.split("  q8_0")[1].split()[0])
     assert (f16, q8) == (81920, 167936)
     assert "sweep ctx m --values" in out
+
+
+def test_plan_saves_result_with_settings(monkeypatch, tmp_path, capsys) -> None:
+    _setup(monkeypatch, tmp_path, {"ctx_size": 65536, "n_cpu_moe": 33}, moe=True)
+    plan_cli.run(_args(tmp_path, ctx=[65536]))
+    [saved] = (tmp_path / "results" / "m").glob("*-plan.json")
+    doc = json.loads(saved.read_text())
+    assert doc["kind"] == "plan" and doc["settings"]["n_cpu_moe"] == 33
+    assert doc["rows"][0]["ctx"] == 65536 and doc["fit_params_calls"] > 0
+    assert "saved results/m/" in capsys.readouterr().out
+
+
+def test_plan_no_save(monkeypatch, tmp_path) -> None:
+    _setup(monkeypatch, tmp_path, {"ctx_size": 65536}, moe=True)
+    plan_cli.run(_args(tmp_path, ctx=[65536], no_save=True))
+    assert not (tmp_path / "results").exists()
