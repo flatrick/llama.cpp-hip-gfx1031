@@ -3,6 +3,9 @@ logfile
 *.log
 state/
 
+# Measurement results (llamactl plan/sweep/bench/find); not decided whether to track
+results/
+
 # Python bytecode
 __pycache__/
 *.py[cod]
