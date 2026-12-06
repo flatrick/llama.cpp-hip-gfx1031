@@ -12,6 +12,7 @@ import pytest
 from llamactl import bench_cli
 from llamactl.cli_common import ModelContext
 from llamactl.core import bench as bn
+from llamactl.core import sweep as sw
 from llamactl.core.config import GlobalConfig, ModelConfig
 from llamactl.core.gguf import ModelFacts
 from llamactl.core.lifecycle import ServerState
@@ -101,8 +102,11 @@ def _server_setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, settings: dic
     captured: dict[str, Any] = {}
     _setup(monkeypatch, tmp_path, settings, captured)
     monkeypatch.setattr(bench_cli, "load_filler", lambda root: FILLER)
-    monkeypatch.setattr(bench_cli.sw, "make_env", lambda **kw: captured.setdefault(
-        "env_kw", kw) and fake.env())
+
+    def make_env(**kw: Any) -> sw.SweepEnv:
+        captured["env_kw"] = kw      # what bench_cli asked for (mode, binary, ...)
+        return fake.env()
+    monkeypatch.setattr(bench_cli.sw, "make_env", make_env)
     return captured
 
 
