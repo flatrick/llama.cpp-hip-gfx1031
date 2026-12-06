@@ -149,6 +149,30 @@ def test_main_dry_run_native(capsys: pytest.CaptureFixture[str],
     assert out.startswith("/bin/true -hf org/test-GGUF:Q5")
 
 
+def test_main_script_writes_executable_bash(tmp_path: Path,
+                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+    monkeypatch.setattr(run, "native_rocm_env", lambda b: {"HSA_OVERRIDE_GFX_VERSION": "10.3.0"})
+    out = tmp_path / "m.sh"
+    argv = ["--model", "test-moe", "--backend", "rocm", "--binary", "/bin/true",
+            "--script", str(out)]
+    run.main(argv)
+    text = out.read_text()
+    assert out.stat().st_mode & 0o111
+    assert text.startswith("#!/usr/bin/env bash\n")
+    assert "export HSA_OVERRIDE_GFX_VERSION=10.3.0\n" in text
+    assert "exec /bin/true \\\n  -hf org/test-GGUF:Q5 \\\n" in text
+    assert "#   python run.py " + " ".join(argv) + "\n" in text
+    # the script runs the same argv as --dry-run (minus the env prefix)
+    script_argv = subprocess.run(
+        ["bash", "-c", f"sed 's|^exec /bin/true|exec printf \"%s\\\\n\"|' {out} | bash"],
+        capture_output=True, text=True, check=True).stdout.splitlines()
+    groups = run.native_groups("/bin/true", run.load_model_config("test-moe"),
+                               resolve_settings(run.load_model_config("test-moe"), None,
+                                                "rocm", {}), "0.0.0.0", 8080)
+    assert script_argv == run.flatten(groups)[1:]
+
+
 # ── listing ───────────────────────────────────────────────────────────────────
 
 def test_list_all(capsys: pytest.CaptureFixture[str]) -> None:

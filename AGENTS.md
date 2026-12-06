@@ -26,7 +26,7 @@ Plan and progress: `docs/plan-fit-finder.md`.
 - `python -m llamactl find MODEL --ctx N [--fill PCT] [--write]`: plan → confirm with real launches → bench (server engine for MTP winners); `--write` stores the winner in the model TOML.
 - `python -m llamactl build REF` / `builds`: other llama.cpp revisions; `--build SPEC` on sweep/find/bench.
 - Every command saves `results/<model>/<UTC>-<kind>.json` with build/GPU evidence.
-- `python run.py --model MODEL`: start a config (native; `--container` for images).
+- `python run.py --model MODEL`: start a config (native; `--container` for images); `--script [PATH]` saves it as a bash script instead.
 - Configs: `configs/llamactl.toml` (`reserve_gb`, defaults) and
   `configs/models/<id>.toml` (keys are llama-server flags).
 

@@ -26,25 +26,36 @@ def _flag_name(key: str) -> str:
     return EXCEPTIONS.get(key, "--" + key.replace("_", "-"))
 
 
-def to_argv(settings: dict[str, Any]) -> list[str]:
-    argv: list[str] = []
+def argv_groups(settings: dict[str, Any]) -> list[list[str]]:
+    """One group per flag occurrence: [flag] or [flag, value]."""
+    groups: list[list[str]] = []
     for key, value in settings.items():
         if key in RESERVED or value is None:
             continue
         flag = _flag_name(key)
         if isinstance(value, bool):
             if value:
-                argv.append(flag)
+                groups.append([flag])
         elif isinstance(value, list):
-            for item in value:
-                argv += [flag, str(item)]
+            groups += [[flag, str(item)] for item in value]
         else:
-            argv += [flag, str(value)]
-    return argv
+            groups.append([flag, str(value)])
+    return groups
+
+
+def to_argv(settings: dict[str, Any]) -> list[str]:
+    return [tok for group in argv_groups(settings) for tok in group]
+
+
+def server_argv_groups(
+    hf: str, settings: dict[str, Any], host: str, port: int
+) -> list[list[str]]:
+    """build_server_argv, grouped per flag (for one-flag-per-line scripts)."""
+    return [["-hf", hf], *argv_groups(settings), ["--host", host], ["--port", str(port)]]
 
 
 def build_server_argv(
     hf: str, settings: dict[str, Any], host: str, port: int
 ) -> list[str]:
     """Full llama-server argument list: model ref, settings, then host/port."""
-    return ["-hf", hf, *to_argv(settings), "--host", host, "--port", str(port)]
+    return [tok for group in server_argv_groups(hf, settings, host, port) for tok in group]

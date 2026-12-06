@@ -318,7 +318,15 @@ python run.py -l --model MODEL --preset NAME --backend rocm   # resolved setting
 python run.py --model MODEL                         # native, foreground
 python run.py --model MODEL --set n_cpu_moe=34 --ctx-size 131072
 python run.py --model MODEL --container --backend vulkan --dry-run
+python run.py --model MODEL --preset NAME --script model.sh   # save as a bash script
 ```
+
+`--script PATH` writes the exact command `run.py` would start as an executable
+bash script, one flag per line, without starting it. With no PATH it prints the
+script to stdout. Arguments given to the script are appended last and override
+the saved ones (`./model.sh --temp 0.5`). The ROCm environment line is decided
+when the script is written, for the binary found then; regenerate the script
+after you switch llama.cpp builds.
 
 Same settings resolution and flag mapping as the finder. `--backend` and
 `--port` default to `configs/llamactl.toml`. For a native ROCm launch,

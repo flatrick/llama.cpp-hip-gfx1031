@@ -19,6 +19,7 @@ Examples:
   python run.py --model qwen3.6-35b-a3b-mtp --preset thinking-unrestricted --ctx-size 131072
   python run.py --model qwen3.6-35b-a3b-mtp --set n_cpu_moe=30 --set cache_type_k=q8_0
   python run.py --model qwen3.6-35b-a3b-mtp --container --backend vulkan --dry-run
+  python run.py --model qwen3.6-35b-a3b-mtp --preset thinking-budgeted --script qwen.sh
 """
 from __future__ import annotations
 
@@ -42,8 +43,9 @@ from llamactl.core.config import (
 )
 from llamactl.core.config_edit import parse_value
 from llamactl.core.lifecycle import native_rocm_env, resolve_image
-from llamactl.core.mapper import build_server_argv
+from llamactl.core.mapper import server_argv_groups
 from llamactl.core.runtime import dri_passthrough_flags, find_runtime
+from llamactl.core.script import render_script
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 CONFIG_DIR = SCRIPT_DIR / "configs"
@@ -143,28 +145,74 @@ def list_info(model_arg: str | None, preset_arg: str | None, backend: str | None
 
 # ── command building ──────────────────────────────────────────────────────────
 
-def container_cmd(runtime: str, model: ModelConfig, settings: dict[str, Any], backend: str,
-                  image: str, g: GlobalConfig, host: str, port: int) -> list[str]:
+# Commands are lists of groups: the first holds the program, each later group is
+# one option with its value; flatten() gives the argv, the script puts one per line.
+
+def container_groups(runtime: str, model: ModelConfig, settings: dict[str, Any], backend: str,
+                  image: str, g: GlobalConfig, host: str, port: int) -> list[list[str]]:
     if backend == "rocm":
-        devices = ["--device", "/dev/kfd", "--device", "/dev/dri",
-                   "--group-add", "video", "--group-add", "render"]
+        devices = [["--device", "/dev/kfd"], ["--device", "/dev/dri"],
+                   ["--group-add", "video"], ["--group-add", "render"]]
     else:
         dev, groups = dri_passthrough_flags()
         if not dev:
             die("no /dev/dri render or card nodes found")
-        devices = dev + groups
+        flat = dev + groups
+        devices = [flat[i:i + 2] for i in range(0, len(flat), 2)]
     return [
-        runtime, "run", "--rm", *devices,
-        "-v", f"{g.hf_cache}:/root/.cache/huggingface",
-        "-v", f"{g.llama_cache}:/root/.cache/llama.cpp",
-        "-p", f"{port}:{port}",
-        image, *build_server_argv(model.hf, settings, host, port),
+        [runtime, "run", "--rm"], *devices,
+        ["-v", f"{g.hf_cache}:/root/.cache/huggingface"],
+        ["-v", f"{g.llama_cache}:/root/.cache/llama.cpp"],
+        ["-p", f"{port}:{port}"],
+        [image], *server_argv_groups(model.hf, settings, host, port),
     ]
+
+
+def native_groups(binary: str, model: ModelConfig, settings: dict[str, Any],
+                  host: str, port: int) -> list[list[str]]:
+    return [[binary], *server_argv_groups(model.hf, settings, host, port)]
+
+
+def flatten(groups: list[list[str]]) -> list[str]:
+    return [tok for group in groups for tok in group]
+
+
+def container_cmd(runtime: str, model: ModelConfig, settings: dict[str, Any], backend: str,
+                  image: str, g: GlobalConfig, host: str, port: int) -> list[str]:
+    return flatten(container_groups(runtime, model, settings, backend, image, g, host, port))
 
 
 def native_cmd(binary: str, model: ModelConfig, settings: dict[str, Any],
                host: str, port: int) -> list[str]:
-    return [binary, *build_server_argv(model.hf, settings, host, port)]
+    return flatten(native_groups(binary, model, settings, host, port))
+
+
+def script_header(model: ModelConfig, preset: str | None, backend: str, mode: str,
+                  argv: list[str] | None) -> list[str]:
+    regen = shlex.join(["python", "run.py", *(argv if argv is not None else sys.argv[1:])])
+    return [
+        f"{model.id}: {model.name}",
+        f"preset: {preset or '(none)'} · backend: {backend} · {mode}",
+        f"generated from configs/models/{model.id}.toml; regenerate with:",
+        f"  {regen}",
+        "extra arguments are appended last and win, e.g. ./this.sh --temp 0.5",
+    ]
+
+
+def emit(groups: list[list[str]], env_extra: dict[str, str], args: argparse.Namespace,
+         header: list[str]) -> None:
+    """--script: write/print a bash script; --dry-run: print one line; else exec."""
+    if args.script is not None:
+        text = render_script(groups, env_extra, header)
+        if args.script == "-":
+            sys.stdout.write(text)
+            return
+        out = Path(args.script)
+        out.write_text(text)
+        out.chmod(0o755)
+        print(f"wrote {out}", file=sys.stderr)
+        return
+    exec_cmd(flatten(groups), env_extra, args.dry_run)
 
 
 def exec_cmd(cmd: list[str], env_extra: dict[str, str], dry_run: bool) -> None:
@@ -209,6 +257,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--image", help="container image (implies --container)")
     p.add_argument("--binary", help="native llama-server (default: $LLAMA_SERVER_BIN or PATH)")
     p.add_argument("--dry-run", action="store_true", help="print the command, don't run it")
+    p.add_argument("--script", nargs="?", const="-", metavar="PATH",
+                   help="write the command as an executable bash script to PATH "
+                        "(no PATH: print it to stdout); doesn't run it")
     p.add_argument("-l", "--list", dest="list_info", action="store_true",
                    help="list models/presets; filter with --model, --preset, --backend")
     return p
@@ -216,6 +267,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
+    preview = args.dry_run or args.script is not None
     try:
         g = load_global(CONFIG_DIR / "llamactl.toml")
     except ConfigError as exc:
@@ -246,11 +298,11 @@ def main(argv: list[str] | None = None) -> None:
             die("neither podman nor docker found in PATH")
             return
         image = resolve_image(model, backend, args.image)
-        if not args.dry_run and subprocess.run([runtime, "image", "inspect", image],
+        if not preview and subprocess.run([runtime, "image", "inspect", image],
                                                capture_output=True).returncode != 0:
             die(f"image '{image}' not found — build it with build.docker-{backend}.sh")
-        exec_cmd(container_cmd(runtime, model, settings, backend, image, g, args.host, port),
-                 {}, args.dry_run)
+        emit(container_groups(runtime, model, settings, backend, image, g, args.host, port), {},
+             args, script_header(model, args.preset, backend, f"container {image}", argv))
         return
 
     binary = args.binary or os.environ.get("LLAMA_SERVER_BIN") or shutil.which("llama-server")
@@ -259,10 +311,11 @@ def main(argv: list[str] | None = None) -> None:
         return
     env_extra: dict[str, str] = {}
     if backend == "rocm":
-        if not Path("/dev/kfd").exists():
+        if not preview and not Path("/dev/kfd").exists():
             die("/dev/kfd not present; ROCm GPU unavailable")
         env_extra = native_rocm_env(binary)
-    exec_cmd(native_cmd(binary, model, settings, args.host, port), env_extra, args.dry_run)
+    emit(native_groups(binary, model, settings, args.host, port), env_extra, args,
+         script_header(model, args.preset, backend, "native", argv))
 
 
 if __name__ == "__main__":
