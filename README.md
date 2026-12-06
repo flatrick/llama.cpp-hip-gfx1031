@@ -168,6 +168,10 @@ python -m llamactl sweep fit MODEL --fit-target 1536 --fit-ctx 32768
 # split vs unified KV, all slots busy at once
 python -m llamactl sweep slots MODEL --slot-ctx 32768
 python -m llamactl sweep slots MODEL --slot-ctx 32768 --slots 1 2 4 --layout split
+
+# Agent-like code edit at half the context, thinking off and then on (one launch per arm)
+python -m llamactl sweep slots MODEL --slot-ctx 32768 --slots 1 4 --layout split \
+       --filler code --fill 50 --thinking both
 ```
 
 Each arm starts llama-server (native by default, `--mode container` for an
@@ -186,6 +190,30 @@ server's `/tokenize`, so it can't overflow) and records, per arm, VRAM, GTT,
 prompt tokens and prefill/generation speed at that depth. GTT growth during
 the fill counts as `spill?`, and fill-time VRAM counts against the budget.
 Filling a 262k context takes many minutes per arm; set `--fill-timeout`.
+The fill row also shows the fill request's MTP acceptance (`draft`).
+
+**`--filler code`** (with `--fill`) fills with the [code filler](#code-filler)
+instead and replaces the question with an edit task: "return the complete
+`<first line of a function>` definition from above unchanged except: rename its
+first local variable …". That is mostly copying, like an agent's edit. The
+function is the last manifest anchor that starts at least 6000 characters
+before the end of the filled code, so the whole function is likely in context;
+the row names it and how many tokens before the end of the prompt it starts.
+If the fill is too small to hold even the first anchor, no fill request is sent
+and the row says which `--fill` percentage would be enough. With N slots every
+slot gets the same edit request after its own first line. Without `--fill`,
+`--filler` is an error (the speed sample has its own prompt).
+
+**`--thinking off|on|both`** sends `chat_template_kwargs: {"enable_thinking":
+…}` with the speed request and the fill request(s), so thinking changes per
+request without a relaunch. `both` measures thinking off, then on, on the same
+loaded server (speed off, speed on, fill off, fill on). Each mode gets a line
+under the row with its speed, draft acceptance and the length of the returned
+`reasoning_content` in characters (summed over concurrent requests); the row
+itself shows the first mode, and the fill's VRAM/GTT is the higher of the two.
+The two fill prompts differ only in the template switch, so expect a full
+prefill for each, which doubles fill time. Without `--thinking` nothing is
+sent and the server's own `reasoning` setting applies.
 
 **`sweep slots`** answers "do N agents with C tokens each fit, and how fast do
 they run together". Each arm sets `parallel = N` and `ctx_size = N × C` in one
@@ -236,6 +264,7 @@ python -m llamactl bench MODEL --n-cpu-moe 32 34 36     # compare offload values
 python -m llamactl bench MODEL --cache f16 q8_0         # compare KV types
 python -m llamactl bench MODEL --samplers config        # the model's samplers, 3 reps
 python -m llamactl bench MODEL --engine llama-bench     # an MTP model without MTP
+python -m llamactl bench MODEL --filler code --draft 0 2 3   # MTP on code vs no MTP
 ```
 
 Both engines report prefill (`pp`, `-p` prompt tokens, default 512) and
@@ -269,6 +298,20 @@ three, reported as mean ± stddev. `-r` overrides either. `--n-cpu-moe` /
 both are given). `--build` / `--binary` pick `llama-server` from the same
 build. Ctrl-C stops the server and saves the rows measured so far.
 
+`--draft N…` (speculative models only) launches once per MTP draft length,
+combined with `--n-cpu-moe` / `--cache` values like those: `N ≥ 1` sets
+`spec_draft_n_max = N`, and `0` sets `spec_type = none`, a run without
+speculative decoding on the same server. That is the baseline that shows
+what MTP gains, with everything else equal. Rows end with `draft=N`. On a
+model without `spec_type` it fails before launching.
+
+`--filler code` continues the [code filler](#code-filler) instead of the books.
+Each row then ends with the language and file its last prompt token (position
+`depth + N − 1`) falls in, since the cut point moves from one file to the next
+with depth. The saved result has `filler.kind`, and each row `source` and
+`language`. Thinking is not switched here: `/completion` continues raw text
+and applies no chat template.
+
 **llama-bench engine.** Runs `llama-bench` with the model's placement, KV and
 batch settings (default 2 repetitions; depths 0 and 32k, capped below
 `ctx_size`), several `--n-cpu-moe` / `--cache` values in one process, then a
@@ -297,6 +340,25 @@ default depths at a 262k context without wrapping). Every server-engine run
 records the count as `filler.tokens` in its `-bench.json`; the figure above is
 from `results/qwen3.6-35b-a3b-mtp/20261206T134322Z-bench.json`. Without network and without cached copies, the command fails before
 launching the server and names the missing URLs.
+
+#### Code filler
+
+`--filler code` (`bench`, `sweep --fill`) uses eight source files instead,
+alternating languages so shallow and deep depths both see several:
+`argparse.py`, SQLite `btree.c`, zod `types.ts`, llama.cpp `llama-vocab.cpp`,
+`dataclasses.py`, SQLite `where.c`, llama.cpp `llama-model-loader.cpp` and
+`typing.py` (Python 3.13.1, SQLite 3.47.2, zod 3.23.8, llama.cpp `7f6ead10`;
+PSF, public domain and MIT licences). `llamactl/data/code-sources.toml` pins
+each by a raw GitHub URL at its release tag or commit SHA, with the sha256 of
+the file (LF line endings) and its edit anchor: the first line of one function
+near the start of the file, which must occur exactly once in it. The files are
+not committed: on first use they are downloaded into `code-filler/`
+(git-ignored), under the manifest's `name`. Each file follows a one-line
+comment naming repo, ref and path. A changed file is a warning and is recorded
+in the result; an anchor that is missing or occurs twice stops the command
+before launch. The filler's sha256 is
+`1b62c43e393679892e1fe6e9dc7e3b12f6d46caf60f5ee6ca6d6494f4edc9b43`
+(1,435,876 characters).
 
 ### `llamactl find` — the whole search in one command
 

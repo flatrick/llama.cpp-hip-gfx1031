@@ -280,15 +280,69 @@ generated tokens per request, one run each):
 
 The accepted count stays at about 95 of 160 tokens; only the rejected drafts
 grow, so read the accepted count, not the acceptance percentage. VRAM does not
-change. Whether 3 or 4 pays off on other code work (continuing or editing code
-deep in the context) is not measured yet. The model config keeps 2 and its
-`agents-4` preset uses 3 as a bet on that work. What the speed request
+change. On code at 8k depth with one slot, 3 was not faster than 2 either (see
+**MTP on code** below). The model config keeps 2; its `agents-4` preset uses 3
+as a bet on code work with all slots busy, which is not measured yet. What the speed request
 generates: `results/qwen4-35b-a3b-mtp/20261206T180500Z-probe-speed-sample.txt`
 (one request as `sweep` sends it, and one with thinking off: 71/84 accepted).
 Evidence for the table:
 `results/qwen4-35b-a3b-mtp/20261206T173631Z-sweep-slots.json` (n = 2),
 `…173807Z…` (n = 3), `…173946Z…` (n = 4); re-derive with
 `python -m llamactl sweep slots qwen4-35b-a3b-mtp --slot-ctx 32768 --slots 1 4 --layout split --set spec_draft_n_max=N`.
+
+**MTP on code.** A probe on 2026-12-06 (native b13022, greedy, one slot, one
+run each) used one source file per language (Python, C, TypeScript, C++). It
+continued the file after 8000 tokens (raw `/completion`, 160 tokens). It also
+asked in chat for a named function from about 26k characters of the file, with
+its first local variable renamed (400 tokens), once with thinking off and once
+with it on. Means over the four languages; in brackets the speed-up over no
+MTP and the acceptance (accepted / drafted):
+
+Qwen4-35B-A3B-MTP (MoE, `n_cpu_moe = 34`, ctx 32768):
+
+| task | no MTP | n = 2 | n = 3 |
+|---|---|---|---|
+| continue @8k | 27.2 t/s | 41.0 t/s (×1.50, 80%) | 40.3 t/s (×1.48, 65%) |
+| edit, thinking off | 27.7 t/s | 42.0 t/s (×1.52, 87%) | 40.2 t/s (×1.45, 68%) |
+| edit, thinking on | 27.2 t/s | 36.9 t/s (×1.36, 65%) | 34.6 t/s (×1.27, 50%) |
+
+Control: Qwen3.5-9B-MTP (dense, UD-Q5_K_XL, all layers on the GPU, same
+probe):
+
+| task | no MTP | n = 2 | n = 3 | n = 4 |
+|---|---|---|---|---|
+| continue @8k | 46.0 t/s | 78.7 t/s (×1.71, 92%) | 81.1 t/s (×1.76, 86%) | 79.7 t/s (×1.73, 81%) |
+| edit, thinking off | 46.2 t/s | 83.1 t/s (×1.80, 100%) | 89.1 t/s (×1.93, 99%) | 90.2 t/s (×1.95, 97%) |
+| edit, thinking on | 46.1 t/s | 73.4 t/s (×1.59, 82%) | 73.3 t/s (×1.59, 74%) | 68.2 t/s (×1.48, 65%) |
+
+What this shows:
+
+- **Code is MTP's good case**, unlike book text: +50% on the MoE model and up
+  to about 2x on the dense one. The four languages differ little at this depth
+  (per-language lines in the evidence files).
+- **Thinking lowers acceptance**: reasoning text is less predictable than the
+  code it leads to. It matters as much as the task does.
+- **A longer draft rarely pays**: on the MoE model n = 3 is slower than n = 2
+  in every task; on the dense model it gains only on edits with thinking off.
+- **High acceptance does not give proportional speed**, because a verify step
+  costs more than a plain decode step. Step cost ≈ tokens per verify step ÷
+  speed-up, with tokens per step ≈ generated tokens ÷ (drafted ÷ n), assuming
+  every step drafts n tokens. For edits with thinking off it is ×1.82 (n = 2)
+  and ×2.10 (n = 3) on the MoE model, ×1.67, ×2.06 and ×2.50 (n = 2, 3, 4) on
+  the dense one. The cost is about equal on both models, so the MoE model's
+  experts in system RAM are not the main cost. It grows by about 0.4× per
+  drafted token on both. *Hypothesis, not verified:* the MTP head produces its
+  draft tokens one after another, so each extra drafted token adds a sequential
+  pass. The dense model gains more mainly because it accepts more (100% vs 87%
+  on edits at n = 2).
+
+Evidence (probe script, source hashes and every output line):
+`results/qwen4-35b-a3b-mtp/20261206T183000Z-probe-code-tasks.txt` and
+`results/qwen3.5-9b-mtp/20261206T191500Z-probe-code-tasks.txt`; the means and
+ratios above are computed from their per-language lines. The same workload at
+real depths: `python -m llamactl bench MODEL --filler code --draft 0 2 3`;
+agent-like edits with all slots busy: `sweep slots … --filler code --fill 50
+--thinking both`.
 
 It costs VRAM in three places, all of which `llama-fit-params` misses:
 
@@ -386,7 +440,9 @@ With speculative decoding (`spec_type`, `model_draft`) it uses the server
 engine: `llama-server` with the config's own settings, so generation includes
 whatever MTP gains or loses, and each depth reports the draft acceptance. Acceptance depends
 on the text being continued, so deep prompts are natural prose (public-domain
-novels), not a repeated sentence. The default greedy sampling repeats exactly;
+novels), not a repeated sentence, or with `--filler code` pinned source files
+(MTP's good case; see `spec_type`). `--draft 0 2 3` adds a run without MTP on
+the same server, so the gain shows directly. The default greedy sampling repeats exactly;
 `--samplers config` gives the number for the config's samplers.
 `--engine llama-bench` shows the same model without MTP, so running both shows
 the MTP gain per depth.

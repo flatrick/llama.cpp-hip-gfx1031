@@ -25,7 +25,7 @@ The probe cited by this change is force-added in the commit that adds the change
 
 ## 5. Docs
 
-- [ ] 5.1 README (`--filler`, `--draft`, `--thinking`), AGENTS.md tools lines, `openspec/config.yaml` context; tuning guide: MTP on code with the probe table and its evidence path, and the dense control (step cost about equal on both models, the draft-tokens-in-sequence explanation marked as a hypothesis); plan: update the open question "How does MTP do on a coding task?" with what the probe answered and what remains; verify `python -m llamactl bench --help` and `sweep moe --help` show the options
+- [x] 5.1 README (`--filler`, `--draft`, `--thinking`), AGENTS.md tools lines, `openspec/config.yaml` context; tuning guide: MTP on code with the probe table and its evidence path, and the dense control (step cost about equal on both models, the draft-tokens-in-sequence explanation marked as a hypothesis); plan: update the open question "How does MTP do on a coding task?" with what the probe answered and what remains; verify `python -m llamactl bench --help` and `sweep moe --help` show the options
 
 ## 6. Integration on the GPU
 

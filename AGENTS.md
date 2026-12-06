@@ -21,9 +21,9 @@ Plan and progress: `docs/plan-fit-finder.md`.
 ## Tools of this repo
 - `python -m llamactl machine`: VRAM now, VRAM holders, budget, tool builds.
 - `python -m llamactl plan MODEL`: instant projection via `llama-fit-params`.
-- `python -m llamactl sweep ctx|moe|fit MODEL [--fill PCT]`: real launches, measured VRAM/GTT/speed (at depth with `--fill`).
+- `python -m llamactl sweep ctx|moe|fit MODEL [--fill PCT]`: real launches, measured VRAM/GTT/speed (at depth with `--fill`; `--filler code` fills with code and asks an edit task). `--thinking off|on|both` switches thinking per request (`both`: off then on, one launch).
 - `python -m llamactl sweep slots MODEL --slot-ctx C [--slots N…] [--layout split unified]`: N parallel slots × C each (default 4 = `slots` in `llamactl.toml`), split vs unified KV, N simultaneous requests (decode rate + end-to-end throughput).
-- `python -m llamactl bench MODEL [--engine auto|server|llama-bench] [--samplers greedy|config]`: prefill/generation tok/s at context depths; MTP-aware via server engine (auto for `spec_type`/`model_draft`), default depths 0, 16k doubling up to 80% of the granted ctx.
+- `python -m llamactl bench MODEL [--engine auto|server|llama-bench] [--samplers greedy|config] [--filler books|code] [--draft N…]`: prefill/generation tok/s at context depths; MTP-aware via server engine (auto for `spec_type`/`model_draft`), default depths 0, 16k doubling up to 80% of the granted ctx. `--filler code` continues pinned source files (rows name the language); `--draft 0 2 3` launches once per draft length, 0 = no MTP (the baseline).
 - `python -m llamactl find MODEL --ctx N [--fill PCT] [--write]`: plan → confirm with real launches → bench (server engine for MTP winners); `--write` stores the winner in the model TOML. `--slots N` (with `--ctx` per slot; also on `sweep moe`) searches for N parallel slots and `--write` stores them in `[presets.agents-N]`.
 - `python -m llamactl build REF` / `builds`: other llama.cpp revisions; `--build SPEC` on sweep/find/bench.
 - Every command saves `results/<model>/<UTC>-<kind>.json` with build/GPU evidence.

@@ -254,7 +254,7 @@ bytes per element`. Both Qwen 35B-A3B models have 1 nextn layer, 2 KV heads and
   numbers (4 slots: ~42 t/s total, ~10.5 per agent; see the tuning guide) come
   from the sweep speed request: a short new Python function at ~2k depth (~70%
   acceptance), not book text. Repeat the 1-slot vs 2+-slot comparison once the
-  code filler exists (open question below), to cover code at depth. Run it with `sweep slots --slots 1 2 4`, with and
+  code filler exists (now `--filler code`; open question below), to cover code at depth. Run it with `sweep slots --slots 1 2 4`, with and
   without `--fill`, and later with `bench` on all slots. Include
   `spec_draft_n_max` 2, 3 and 4: on that short function 2 was fastest (accepted
   count flat at ~95/160 as drafts grew; tuning guide), and the `agents-4` preset
@@ -268,13 +268,17 @@ bytes per element`. Both Qwen 35B-A3B models have 1 nextn layer, 2 KV heads and
 - The 52 MiB / 418 B compute terms and the 164 MiB overhead come from one model and
   one ubatch (256). Check them on Qwen4-35B-A3B-MTP. Its attention indexer
   (4 heads × 128) may add its own per-token cost.
-- How does MTP do on a coding task? The book filler gives a low-end acceptance
-  example (67% at depth 0, 41% at 16k greedy). Acceptance depends on what the model
-  *generates*, so add a second filler next to the books: pinned, permissively
-  licensed source code as context, plus a request to write or change code. Then
-  run `bench` at the same depths with both fillers, server engine against
-  llama-bench, to see whether MTP reaches its high-acceptance case (up to ~2x).
-  The concurrent-slot comparison (Later changes) depends on this filler.
+- How does MTP do on a coding task? **Partly answered (probe 2026-12-06, OpenSpec
+  change `code-filler`):** at 8k depth with one slot, code continuation and edits
+  reach 80–87% acceptance and +50% generation on Qwen4-35B-A3B-MTP at n = 2 (up to
+  ~2x on the dense Qwen3.5-9B-MTP control); thinking lowers both; n = 3 is not
+  faster on the MoE model; a verify step costs about 1.7–1.8× a plain step at
+  n = 2 on both models. Table and evidence: tuning guide, `spec_type`, "MTP on
+  code". Still open: the same at real depths (`bench --filler code --draft 0 2 3`
+  at 0, 16k, 64k and beyond), with all slots busy (`sweep slots --filler code
+  --fill 50 --thinking both`, and the concurrent comparison under Later changes),
+  and whether the dense model's near-100% acceptance holds deep in the context
+  (`bench qwen3.5-9b-mtp --filler code --draft 0 2 3 4`).
 - Does MTP acceptance fall with depth, or with the text? The book runs measured
   depth 0 and 16k after different passages, so the drop from 67% to 41% may come
   from either. Control: generate after the same passage at different depths, e.g.
