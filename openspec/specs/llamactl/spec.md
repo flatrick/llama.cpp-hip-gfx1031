@@ -66,7 +66,7 @@ The model VRAM budget SHALL be `total VRAM - VRAM in use now - reserve_gb`, read
 - THEN the plan with MTP prints the margin and suggests an equal or larger `n_cpu_moe`
 
 ### Requirement: Measured sweeps
-`llamactl sweep` SHALL, for each arm, launch llama-server with the resolved settings plus the arm's override, wait for `/health`, record the server's own VRAM and GTT, the context granted by `/props`, the projection, and one request's prefill and generation speed, and SHALL always stop the server. It SHALL refuse to start when anything already answers on the port, and SHALL classify each arm as `ok`, `tight`, `over`, `spill?`, `clamped`, `fit-failed` or `fail`.
+`llamactl sweep` SHALL, for each arm, launch llama-server with the resolved settings plus the arm's override, wait for `/health`, record the server's own VRAM and GTT, the context granted by `/props`, the projection, and prefill and generation speed, and SHALL always stop the server. It SHALL refuse to start when anything already answers on the port, and SHALL classify each arm as `ok`, `tight`, `over`, `spill?`, `clamped`, `fit-failed` or `fail`.
 
 #### Scenario: Server dies during load
 - WHEN the server process exits before `/health` reports ready
@@ -223,3 +223,226 @@ Without `--depths`, the server engine SHALL measure depth 0, then 16384 doubled 
 - GIVEN the server grants 16384 tokens although more were requested
 - WHEN default depths are computed with N = 512 and M = 128
 - THEN the depths are 0 and 12467
+
+### Requirement: Code filler sources
+The code filler SHALL join the files listed in `llamactl/data/code-sources.toml` in listed order, each after a comment line naming its path and ref. Each entry SHALL name its language, licence, path and a URL pinned to a tag or commit SHA. Files SHALL come from the git-ignored `code-filler/`, downloaded when missing; an undownloadable file SHALL fail the command before launch, naming the URL.
+
+#### Scenario: Missing source is downloaded
+- GIVEN a code source absent from `code-filler/`
+- WHEN a command needs the code filler
+- THEN it downloads the file from its listed URL, saves it in `code-filler/`, and prints what it fetched
+
+#### Scenario: Offline without cached source
+- GIVEN no network and a code source missing from `code-filler/`
+- WHEN `bench --filler code` starts
+- THEN it fails before launching the server and names the missing URL
+
+### Requirement: Code filler integrity
+Each manifest entry SHALL carry the sha256 of its file with LF line endings and the first line of the function the edit task may name. A hash mismatch SHALL warn and be recorded in the result. An edit line that does not occur exactly once in its file SHALL fail the build.
+
+#### Scenario: Changed source
+- GIVEN a cached source whose sha256 differs from the manifest
+- WHEN the code filler is built
+- THEN it warns, continues, and the result records that source as a mismatch
+
+#### Scenario: Edit anchor must be unique
+- GIVEN a manifest entry whose edit function line occurs twice in its file
+- WHEN the code filler is built
+- THEN building fails and the error names the source and the line
+
+### Requirement: Bench on the code filler
+`bench --filler code` SHALL run the server engine on the code filler exactly as on the books (same depths, `/completion` continuation, cache reuse, `filler_wrapped`), with `--filler books` the default. The result SHALL record the filler kind, its sha256 and its token count.
+
+#### Scenario: Filler kind is recorded
+- WHEN `bench --filler code` runs
+- THEN the saved `-bench.json` has `filler.kind = "code"` and the code filler's sha256 and token count
+
+### Requirement: Bench rows name the code source
+With the code filler, the token array SHALL be the concatenation of each source's tokens from the server's `/tokenize`, so every token belongs to one source. Each row SHALL record the source and language containing the last prompt token (position `d + N − 1`).
+
+#### Scenario: Row names its language
+- GIVEN a fake server that tokenizes three sources to 1000, 2000 and 1000 tokens
+- WHEN depth 1500 is measured with N = 512
+- THEN the row records the second source and its language
+
+### Requirement: Draft-length variants
+`bench --draft N…` SHALL launch one variant per value, combined with `--n-cpu-moe` and `--cache` values like those options. A value N ≥ 1 SHALL set `spec_draft_n_max = N`; the value 0 SHALL set `spec_type = none`, so the server runs without speculative decoding. The variant label SHALL name the value. Given on a model whose settings have no `spec_type` other than `none`, `bench` SHALL fail before launching and say that `--draft` needs a speculative model.
+
+#### Scenario: Baseline and two lengths
+- WHEN `bench --draft 0 2 3` runs on an MTP model
+- THEN it launches three times: with `spec_type = none`, with `spec_draft_n_max = 2`, and with `spec_draft_n_max = 3`, and labels the rows `draft=0`, `draft=2`, `draft=3`
+
+#### Scenario: Model without speculative decoding
+- GIVEN model settings without `spec_type`
+- WHEN `bench --draft 2` runs
+- THEN it fails before launching and names `--draft` and `spec_type`
+
+### Requirement: Code edit task for the fill
+`sweep --filler code --fill PCT` SHALL fill with a prefix of the code filler sized as for the books, followed by a request to return a named function from the context unchanged except for renaming its first local variable. `--filler books` (today's fill and question) SHALL stay the default. The arm SHALL record the named function and how many tokens before the end of the prompt it starts.
+
+#### Scenario: Default fill is unchanged
+- WHEN `sweep --fill 50` runs without `--filler`
+- THEN the fill uses the book filler and today's question
+
+### Requirement: Edit task anchor choice
+The named function SHALL be the edit anchor of the last source whose anchor starts at least 6000 characters before the end of the prefix. When no anchor qualifies, no fill request SHALL be sent and the arm SHALL record a fill error naming the smallest fill percentage that would contain the first anchor.
+
+#### Scenario: Last qualifying anchor is chosen
+- GIVEN a code prefix that contains the anchors of the first and second sources, the second starting 9000 characters before the end
+- WHEN the fill request is built
+- THEN the request names the second source's function and the arm records it
+
+#### Scenario: Fill too small for any anchor
+- GIVEN a fill prefix that ends before the first anchor plus 6000 characters
+- WHEN the arm is filled
+- THEN no fill request is sent and the fill error names the smallest sufficient percentage
+
+### Requirement: Per-request thinking switch
+`sweep --thinking off|on|both` SHALL send `chat_template_kwargs: {"enable_thinking": false|true}` on the speed request and the fill request(s); `both` SHALL measure each of them twice on the same loaded server, first with thinking off. Without `--thinking`, requests SHALL carry no `chat_template_kwargs`, as today. Each measurement SHALL record the thinking mode and the length in characters of the returned `reasoning_content` (summed over concurrent requests).
+
+#### Scenario: Both modes on one launch
+- GIVEN a fake server with one slot
+- WHEN an arm is measured with `--thinking both`
+- THEN the server is launched once, two speed requests are sent, the first with `enable_thinking: false` and the second with `true`, and the arm records a measurement per mode
+
+#### Scenario: Default sends nothing
+- WHEN an arm is measured without `--thinking`
+- THEN no request carries `chat_template_kwargs`
+
+#### Scenario: Reasoning length is recorded
+- GIVEN a fake response whose `reasoning_content` has 895 characters
+- WHEN the speed is measured with `--thinking on`
+- THEN the measurement records thinking `on` and 895 reasoning characters
+
+### Requirement: Fill draft acceptance
+`sweep --fill` SHALL record the draft acceptance of the fill request(s) as accepted/drafted, summed over concurrent requests, with either filler, and the fill line SHALL show it.
+
+#### Scenario: Fill request drafts
+- GIVEN a fake server whose fill response reports 90 accepted of 100 drafted tokens
+- WHEN an arm is filled
+- THEN the arm records the fill draft as `90/100` and the fill line shows it
+
+#### Scenario: Concurrent fill sums the drafts
+- GIVEN a fake server with four slots, each fill response reporting 90 accepted of 100 drafted
+- WHEN the four slots are filled at once
+- THEN the arm records the fill draft as `360/400`
+
+### Requirement: Code filler needs a prompt that uses it
+`--filler code` SHALL fail before anything is launched when no request would use the filler: on `sweep` without `--fill`, and on `bench` when the engine is llama-bench. The error SHALL name what is missing (`--fill`, or `--engine server`).
+
+#### Scenario: Sweep without fill
+- WHEN `sweep slots MODEL --slot-ctx 1024 --filler code` runs without `--fill`
+- THEN it fails before reading the model config or launching a server, and the error names `--fill`
+
+#### Scenario: Bench on the llama-bench engine
+- GIVEN model settings without speculative decoding, so `--engine auto` picks llama-bench
+- WHEN `bench --filler code` runs
+- THEN it fails before running llama-bench and the error names `--engine server`
+
+### Requirement: KV layouts for slot arms
+A slot arm SHALL set `parallel = N` and `ctx_size = N × C` for a target of C tokens per slot. The `split` layout SHALL set `no_kv_unified = true` (flag `--no-kv-unified`) and the `unified` layout SHALL set `kv_unified = true` (flag `--kv-unified`), so neither depends on llama-server's default for an explicit `--parallel`.
+
+#### Scenario: Split and unified arms at four slots
+- WHEN slot arms are built for 4 slots × 16384 tokens
+- THEN the split arm has `parallel = 4`, `ctx_size = 65536`, `no_kv_unified = true`, and the unified arm has `parallel = 4`, `ctx_size = 65536`, `kv_unified = true`
+
+### Requirement: Slot sweep
+`llamactl sweep slots MODEL --slot-ctx C [--slots N...] [--layout split unified]` SHALL launch one slot arm per slot count and layout (default both layouts), in ascending slot count. Without `--slots` it SHALL use the global config's `slots` (built-in default 4, llama-server's auto slot count).
+
+#### Scenario: Two slot counts, both layouts
+- WHEN `sweep slots` runs with `--slots 1 4 --slot-ctx 16384`
+- THEN it launches four arms labelled `1 split`, `1 unified`, `4 split`, `4 unified`
+
+#### Scenario: Default slot count
+- GIVEN `configs/llamactl.toml` does not set `slots`
+- WHEN `sweep slots` runs with `--slot-ctx 32768` and no `--slots`
+- THEN it launches `4 split` and `4 unified`, each with `parallel = 4` and `ctx_size = 131072`
+
+#### Scenario: Configured slot count
+- GIVEN `configs/llamactl.toml` sets `slots = 2`
+- WHEN `sweep slots` runs without `--slots`
+- THEN its arms use `parallel = 2`
+
+#### Scenario: Invalid configured slot count
+- WHEN `configs/llamactl.toml` sets `slots = 0` or a non-integer
+- THEN loading the global config fails with an error naming `slots`
+
+### Requirement: Server-reported slot count
+Each loaded arm SHALL take its slot count from the server (`/props` field `total_slots`, else the number of entries in `/slots`). When the settings set `parallel` > 0 and the server reports a different count, the arm SHALL be `fail` with an error naming both counts. When `parallel` is unset or ≤ 0 (auto), the server's count SHALL be used.
+
+#### Scenario: Auto parallel
+- GIVEN an arm whose settings have no `parallel`
+- WHEN `/props` reports `total_slots = 4`
+- THEN the arm records 4 slots and measures with 4 concurrent requests
+
+#### Scenario: Server runs fewer slots than asked
+- GIVEN an arm with `parallel = 4`
+- WHEN `/props` reports `total_slots = 2`
+- THEN the arm is `fail` and its error names 4 and 2
+
+### Requirement: Per-slot context target
+An arm's context target SHALL be per slot: `ctx_size / slots` when `kv_unified` is not true, `kv_unified_per_slot` when set with `kv_unified`, and `ctx_size` otherwise. The arm SHALL be `clamped` only when the context per slot that `/props` reports (`default_generation_settings.n_ctx`) is below that target. With one slot the target equals `ctx_size`.
+
+#### Scenario: Split layout is not clamped
+- GIVEN an arm with `parallel = 4`, `ctx_size = 65536` and no `kv_unified`
+- WHEN `/props` reports `n_ctx = 16384`
+- THEN the arm is not `clamped` and its row shows 16384 per slot and 4 slots
+
+#### Scenario: Slot gets less than its share
+- GIVEN an arm with `parallel = 4`, `ctx_size = 65536` and no `kv_unified`
+- WHEN `/props` reports `n_ctx = 8192`
+- THEN the arm is `clamped`
+
+### Requirement: Concurrent speed with several slots
+When an arm has N > 1 slots, its speed measurement SHALL send N requests at the same time. Each SHALL start with a different first line, so no request reuses another's cached prefix, and each SHALL ask for the same number of tokens with `ignore_eos = true`, so all generate the same amount. A failed request SHALL fail the arm.
+
+#### Scenario: Four requests in flight at once
+- GIVEN a fake server with 4 slots
+- WHEN the arm's speed is measured
+- THEN four requests are in flight at the same time, their first lines differ, and each carries the same `max_tokens` and `ignore_eos = true`
+
+#### Scenario: One request fails
+- WHEN one of the N requests raises a connection error
+- THEN the arm's verdict is `fail` and its error names the failed request
+
+### Requirement: Concurrent speed report
+A concurrent measurement SHALL report end-to-end throughput (summed `timings.predicted_n` / wall time from first send to last response, prefill included), decode rate (summed `timings.predicted_per_second`), per-request generation speed (min and mean), mean per-request prefill speed (`timings.prompt_per_second`), and MTP acceptance as summed `draft_n_accepted` / summed `draft_n`.
+
+#### Scenario: Totals from four responses
+- GIVEN four responses with `predicted_n` 160 each, `predicted_per_second` 30, 32, 34, 36, and draft counts 90/130 each, the last returned 8 s after the first send
+- WHEN the report is built
+- THEN end-to-end throughput is 80 tok/s, decode rate 132 tok/s, per-request min 30 and mean 33, and acceptance 360/520
+
+### Requirement: Concurrent fill with several slots
+With `--fill PCT` and N > 1 slots, the fill SHALL send N requests at the same time, each sized to about PCT% of the context per slot and starting with a different first line, and SHALL record the concurrent speed report and the server's VRAM and GTT after all N have finished. GTT growth and VRAM after the fill SHALL count toward the verdict as for one slot.
+
+#### Scenario: Four slots filled at once
+- GIVEN a fake server with 4 slots and 16384 tokens per slot
+- WHEN the arm is measured with `--fill 50`
+- THEN four fill requests are in flight at once, each about 8192 tokens with a different first line, and VRAM/GTT are read after the last one returns
+
+### Requirement: Slots for moe sweeps
+`sweep moe` SHALL accept `--slots N` and `--layout split|unified` (default `split`). With `--slots`, `--ctx-size` SHALL mean context per slot and every arm SHALL be a slot arm for that target; its suggested settings SHALL include the slot arm's keys. Without `--slots` it SHALL keep the resolved settings' `parallel`.
+
+#### Scenario: MoE sweep for four agents
+- WHEN `sweep moe` runs with `--slots 4 --ctx-size 32768 --values 34`
+- THEN the arm launches with `parallel = 4`, `no_kv_unified = true`, `ctx_size = 131072`, `n_cpu_moe = 34`
+
+### Requirement: Find for parallel slots
+`find` SHALL accept `--slots N` and `--layout split|unified` (default `split`). With `--slots`, `--ctx` SHALL mean context per slot, every launch SHALL be a slot arm for that target, and `--write` SHALL store the slot arm's keys and the tuned keys in `[presets.agents-N]` of the model TOML, replacing that preset's existing values for those keys, and SHALL leave `[settings]` unchanged.
+
+#### Scenario: Find for four agents
+- WHEN `find` runs with `--slots 4 --ctx 32768 --write` and `n_cpu_moe = 34` wins
+- THEN `[presets.agents-4]` holds `parallel = 4`, `no_kv_unified = true`, `ctx_size = 131072` and `n_cpu_moe = 34`, and `[settings]` is unchanged
+
+#### Scenario: Backend section would override the preset
+- GIVEN `[backends.rocm]` sets `n_cpu_moe = 36`
+- WHEN `find --slots 4 --write` on rocm finds `n_cpu_moe = 34`
+- THEN nothing is written and the error names `n_cpu_moe` in `[backends.rocm]`, since backend sections override presets
+
+### Requirement: Recurrent-state buffer in load facts
+Load-log parsing SHALL record recurrent-state buffers from lines like `llama_memory_recurrent:      ROCm0 RS buffer size =   272.53 MiB`, per buffer name, next to the model, KV and compute buffers, and results JSON SHALL include them. Sweep results SHALL record each arm's slot count and context per slot.
+
+#### Scenario: Hybrid model with four slots
+- WHEN the load log contains `llama_memory_recurrent:      ROCm0 RS buffer size =   272.53 MiB`
+- THEN the parsed facts hold 272.53 MiB of recurrent state for `ROCm0`
