@@ -196,8 +196,9 @@ may grant less than requested.
   and its prefill tokens before starting, and an estimated time after depth 0.
   Ctrl-C stops the server, as `sweep` does, and keeps the rows measured so far.
   `--depths` shortens the run.
-- [Filler tokenization of ~1.1 MB at each start takes a few seconds] →
-  Acceptable. Tokenize only up to the deepest depth + N + M.
+- [Filler tokenization at each start] → The whole filler (2.6 MB) is tokenized
+  once per run: 0.5 s on b13022. Every result records the token count
+  (`filler.tokens`), and the token ids don't depend on the depths run.
 - [Greedy acceptance differs from real use] → Label the sampler mode in every
   output. `--samplers config` gives the realistic number.
 - [A deep fill shows GPU memory growth or GTT spill] → The per-depth VRAM/GTT

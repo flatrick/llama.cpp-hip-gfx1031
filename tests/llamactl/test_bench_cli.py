@@ -137,6 +137,7 @@ def test_mtp_model_defaults_to_server_engine(monkeypatch, tmp_path, capsys) -> N
     assert doc["rows"][1]["prompt_n"] == 512 and doc["rows"][1]["cache_n"] == 16384
     assert doc["rows"][1]["acceptance"] == pytest.approx(73 / 107)
     assert doc["filler"]["sha256"] == FILLER.sha256
+    assert doc["filler"]["tokens"] == len(FILLER.text)   # recorded by every server run
 
 
 def test_plain_model_keeps_llama_bench(monkeypatch, tmp_path, capsys) -> None:

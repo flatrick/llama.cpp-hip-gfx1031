@@ -153,11 +153,35 @@ def test_depths_reuse_the_cached_prefix() -> None:
     assert fake.stopped == 1
 
 
-def test_filler_tokenized_once_and_only_a_prefix() -> None:
+def test_whole_filler_tokenized_once_and_counted() -> None:
     fake = FakeServer()
     res = _run(fake, sb.ServerBenchOptions(depths=[0, 16384]))
-    assert max(fake.tokenized) < len(FILLER.text)        # not the whole filler
-    assert res.filler_tokens is None and res.filler_sha256 == "f" * 64
+    assert fake.tokenized == [len(FILLER.text)]          # one /tokenize of the whole filler
+    assert res.filler_tokens == len(FILLER.text) and res.filler_sha256 == "f" * 64
+    assert any(f"filler: {len(FILLER.text)} tokens" in s for s in fake.logs)
+
+
+def test_filler_tokenized_once_across_variants() -> None:
+    fake = FakeServer()
+    res = _run(fake, sb.ServerBenchOptions(depths=[0]), sb.variants(n_cpu_moe=[34, 36]))
+    assert len(fake.launched) == 2 and fake.tokenized == [len(FILLER.text)]
+    assert res.filler_tokens == len(FILLER.text)
+
+
+def test_tokenize_failure_stops_before_measuring() -> None:
+    fake = FakeServer()
+    env = fake.env()
+    real_http = env.http
+
+    def http(url: str, payload: Any, timeout: float) -> Any:
+        if url.endswith("/tokenize"):
+            raise OSError("tokenizer down")
+        return real_http(url, payload, timeout)
+    env.http = http
+    res = sb.run_server_bench(env, {}, sb.variants(), 8080, sb.ServerBenchOptions(depths=[0]),
+                              FILLER, log=lambda s: None)
+    assert res.variants[0].error is not None and "tokenize" in res.variants[0].error
+    assert res.filler_tokens is None and fake.measures() == [] and fake.stopped == 1
 
 
 def test_same_filler_same_tokens_across_runs() -> None:

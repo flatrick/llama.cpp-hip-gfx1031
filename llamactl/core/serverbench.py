@@ -35,7 +35,6 @@ from llamactl.core.lifecycle import ServerInfo, ServerState, log_tail
 from llamactl.core.serverapi import (
     REQUEST_ERRORS,
     Timings,
-    count_tokens,
     granted_ctx,
     parse_timings,
     tokenize,
@@ -47,8 +46,6 @@ FIRST_DEPTH = 16384
 CAP_FRACTION = 0.8
 SAMPLERS = ("greedy", "config")
 DEFAULT_REPS = {"greedy": 1, "config": 3}
-TOKEN_MARGIN = 64        # tokens dropped at a text cut: the last ones may tokenize differently
-SAMPLE_CHARS = 20000
 
 
 def default_depths(granted_ctx: int, n_prompt: int = N_PROMPT, n_gen: int = N_GEN) -> list[int]:
@@ -200,7 +197,7 @@ class ServerBenchResult:
     interrupted: bool = False
     filler_sha256: str = ""
     filler_mismatches: tuple[int, ...] = ()
-    filler_tokens: int | None = None     # tokens of the whole filler, when it was all tokenized
+    filler_tokens: int | None = None     # tokens of the whole filler (this model's tokenizer)
 
     @property
     def rows(self) -> list[DepthRow]:
@@ -209,23 +206,12 @@ class ServerBenchResult:
 
 # ── the loop ──────────────────────────────────────────────────────────────────
 
-def filler_tokens(env: sw.SweepEnv, port: int, text: str,
-                  need: int) -> tuple[list[int], bool] | None:
-    """Token ids of the filler, at least `need` long unless the whole filler is
-    shorter. Tokenizes only a prefix when that suffices (the filler is ~650k
-    tokens), cut at a paragraph and minus TOKEN_MARGIN tokens so the ids don't
-    depend on where it was cut. Returns (tokens, whole filler?) or None."""
-    sample = text[:SAMPLE_CHARS]
-    n = count_tokens(env.http, port, sample)
-    if n:
-        chars = int(need * len(sample) / n * 1.25) + 2000
-        cut = text.find("\n\n", chars)
-        if 0 < cut < len(text):
-            toks = tokenize(env.http, port, text[:cut], timeout=600)
-            if toks is not None and len(toks) >= need + TOKEN_MARGIN:
-                return toks[:-TOKEN_MARGIN], False
-    toks = tokenize(env.http, port, text, timeout=600)
-    return None if toks is None else (toks, True)
+def filler_tokens(env: sw.SweepEnv, port: int, text: str) -> list[int] | None:
+    """Token ids of the whole filler, or None when /tokenize fails. Done once per
+    run (about 0.5 s for the 2.6 MB filler on b13022): every result then records
+    the filler's token count, and every depth's prompt is a prefix of the same
+    ids whatever depths the run uses."""
+    return tokenize(env.http, port, text, timeout=600)
 
 
 def _wait_ready(env: sw.SweepEnv, info: ServerInfo, port: int, t0: float,
@@ -344,15 +330,15 @@ def run_variant(env: sw.SweepEnv, base: dict[str, Any], variant: Variant, port: 
         vr.depths = depths
         log(f"[{variant.label}] granted ctx {vr.granted_ctx or '?'} · "
             + depth_plan(depths, opts.n_prompt, opts.n_gen, opts.effective_reps))
-        need = max(depths) + opts.n_prompt
-        if len(token_cache.get("tokens", ())) < need and not token_cache.get("whole"):
-            got = filler_tokens(env, port, filler.text, need)
-            if got is None:
-                vr.error = "could not tokenize the filler (/tokenize failed)"
+        if "tokens" not in token_cache:  # once per run: the tokenizer is the model's
+            toks = filler_tokens(env, port, filler.text)
+            if not toks:
+                vr.error = "could not tokenize the filler (/tokenize failed or empty)"
                 return vr
-            token_cache["tokens"], token_cache["whole"] = got
-            if got[1]:
-                result.filler_tokens = len(got[0])
+            token_cache["tokens"] = toks
+            result.filler_tokens = len(toks)
+            log(f"[{variant.label}] filler: {len(toks)} tokens "
+                f"(sha256 {filler.sha256[:16]}…)")
         tokens: list[int] = token_cache["tokens"]
         tag = _tag(settings)
         for depth in depths:
