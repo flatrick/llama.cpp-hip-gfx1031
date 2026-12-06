@@ -236,3 +236,9 @@ bytes per element`. Both Qwen 35B-A3B models have 1 nextn layer, 2 KV heads and
 - The 52 MiB / 418 B compute terms and the 164 MiB overhead come from one model and
   one ubatch (256). Check them on Qwen4-35B-A3B-MTP. Its attention indexer
   (4 heads × 128) may add its own per-token cost.
+- How does MTP do on a coding task? The book filler gives a low-end acceptance
+  example (67% at depth 0, 41% at 16k greedy). Acceptance depends on what the model
+  *generates*, so add a second filler next to the books: pinned, permissively
+  licensed source code as context, plus a request to write or change code. Then
+  run `bench` at the same depths with both fillers, server engine against
+  llama-bench, to see whether MTP reaches its high-acceptance case (up to ~2x).
