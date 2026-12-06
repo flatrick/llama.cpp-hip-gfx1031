@@ -119,14 +119,15 @@ commentary. Those three stay listed so they're easy to fetch for later
 experiments.
 
 At first use, the server engine looks for each book in `public-domain/`
-(git-ignored), using a file named by eBook id. It downloads any missing book from
-its URL and prints what it fetches. It then checks the body hash and builds the
-filler in memory: concatenated bodies, with the Gutenberg header and license
-removed. A hash mismatch is a warning, not an error: the run continues, but the
-result records the mismatch. Every result records the filler's sha256, so two
-runs are comparable only when it matches. With no network and no cached copy,
-the server engine fails before launching the server, naming the missing URLs.
-Depths beyond the filler's length repeat it from the start and set
+(git-ignored), using a file named by eBook id; a copy saved there by hand under
+another name is also found by the eBook id in its Gutenberg header. It downloads
+any missing book from its URL and prints what it fetches. It then checks the body
+hash and builds the filler in memory: concatenated bodies, with the Gutenberg
+header and license removed. A hash mismatch is a warning, not an error: the run
+continues, but the result records the mismatch. Every result records the filler's
+sha256, so two runs are comparable only when it matches. With no network and no
+cached copy, the server engine fails before launching the server, naming the
+missing URLs. Depths beyond the filler's length repeat it from the start and set
 `filler_wrapped` on the row.
 
 *Alternatives:*
@@ -152,9 +153,11 @@ Default depths are 0, then 16k, 32k, 64k and so on while below the cap, plus the
 cap itself. The cap is `int(0.8 × granted_ctx) − N − M`. For a 262k config that
 gives 0, 16k, 32k, 64k, 128k and about 209k. Because of decision 1, prefill costs
 about the deepest depth once. On this machine that's still tens of minutes for
-large contexts. The run prints its depth plan and the estimated prefill before
-starting. `--depths` overrides it. `find` uses the same default, and its existing
-`--depths` / `--no-bench` flags shorten it.
+large contexts. Before starting, the run prints its depth plan and the prefill
+it implies in tokens; after depth 0 it prints an estimated prefill time, based on
+the measured depth-0 prefill speed (no speed is known before that). `--depths`
+overrides it. `find` uses the same default, and its existing `--depths` /
+`--no-bench` flags shorten it.
 
 `granted_ctx` comes from `/props` after launch, as in `sweep`, because the server
 may grant less than requested.
@@ -190,8 +193,9 @@ may grant less than requested.
   cache misses instead of reporting wrong pp. A regression shows up as a row
   flag, not as silent wrong numbers.
 - [Long default runs for large contexts (tens of minutes)] → Print the depth plan
-  and estimated time before starting. Ctrl-C stops the server, as `sweep` does,
-  and keeps the rows measured so far. `--depths` shortens the run.
+  and its prefill tokens before starting, and an estimated time after depth 0.
+  Ctrl-C stops the server, as `sweep` does, and keeps the rows measured so far.
+  `--depths` shortens the run.
 - [Filler tokenization of ~1.1 MB at each start takes a few seconds] →
   Acceptable. Tokenize only up to the deepest depth + N + M.
 - [Greedy acceptance differs from real use] → Label the sampler mode in every

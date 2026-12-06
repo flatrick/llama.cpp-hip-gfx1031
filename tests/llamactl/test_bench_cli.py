@@ -153,6 +153,18 @@ def test_explicit_server_engine_on_plain_model(monkeypatch, tmp_path, capsys) ->
     assert captured["env_kw"]["mode"] == "native"
 
 
+def test_server_engine_interrupt_saves_partial_rows(monkeypatch, tmp_path, capsys) -> None:
+    fake = FakeServer(interrupt_at=16384)              # Ctrl-C during the 16384 measure
+    _server_setup(monkeypatch, tmp_path, {"ctx_size": 32768, "spec_type": "draft-mtp"}, fake)
+    assert bench_cli.run(_args(tmp_path, depths=[0, 16384])) == 130
+    captured = capsys.readouterr()
+    assert "interrupted" in captured.err and fake.stopped == 1
+    assert "summary:" in captured.out                  # rows so far are still printed
+    doc = json.loads(next((tmp_path / "results" / "m").glob("*-bench.json")).read_text())
+    assert doc["interrupted"] is True and doc["engine"] == "server"
+    assert [r["depth"] for r in doc["rows"]] == [0]
+
+
 def test_server_engine_binary_needs_sibling_server(monkeypatch, tmp_path) -> None:
     _server_setup(monkeypatch, tmp_path, {"spec_type": "draft-mtp"}, FakeServer())
     with pytest.raises(bench_cli.CliError, match="no llama-server next to"):
