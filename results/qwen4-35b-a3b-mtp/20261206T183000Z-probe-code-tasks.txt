@@ -1,0 +1,74 @@
+# Code-task MTP probe, b13022 native, qwen4-35b-a3b-mtp, ctx 32768, n_cpu_moe 34, greedy, 1 slot.
+# Servers: python run.py --model qwen4-35b-a3b-mtp --ctx-size 32768 --set spec_draft_n_max=2|3 (and --set spec_type=none).
+# Sources (sha256 of the downloaded file):
+a019929d98a15022423dc6bd206051fa50a6b280b9f7bf3aa36adaee4d179c30  c-btree.c
+12278e676df787401f9bb32d68b1e643128eb0c1e0ffc8c631d7264d2fb1d166  cpp-llama-model-loader.cpp
+b8478124a209cf71671ad067ac297935ac13baecdfece64755025e7b5f2760b3  cpp-llama-vocab.cpp
+9cdef84a691149de5bd8a4e63cce770e0db058d96b7614cf528b13abb3cfd703  c-where.c
+a21e8ced677ee3710d7361c39e903819c702668a37f022c0feafb7275f53dead  py-argparse.py
+18b8b97f6c43ece379793745dfd505ed713a4c86bc6babdcdec593101b5f4399  py-dataclasses.py
+ccfac8940c54bcdaf4cfa14a34d0a50bb26d17af79e8e93c42d263a57b4f8679  py-typing.py
+e98b4b517c2552aea380980d5669ea9a88dc40cb2a163a3bb188575aa4ddecc8  ts-types.ts
+# Script: python -I probe_code.py <dir> <label>
+```python
+import json, sys, urllib.request, pathlib
+D = pathlib.Path(sys.argv[1]); label = sys.argv[2]
+def post(path, p):
+    r = urllib.request.Request("http://127.0.0.1:8080" + path, json.dumps(p).encode(), {"Content-Type": "application/json"})
+    return json.load(urllib.request.urlopen(r, timeout=900))
+files = {"py": "py-argparse.py", "c": "c-btree.c", "ts": "ts-types.ts", "cpp": "cpp-llama-vocab.cpp"}
+funcs = {"py": "def _get_values", "c": "static int balance_nonroot", "ts": "export class ZodString", "cpp": "struct llm_tokenizer_bpe_session"}
+for lang, f in files.items():
+    text = (D / f).read_text()
+    toks = post("/tokenize", {"content": text})["tokens"]
+    prefix = post("/detokenize", {"tokens": toks[:8000]})["content"]
+    t = post("/completion", {"prompt": prefix, "n_predict": 160, "temperature": 0, "ignore_eos": True, "cache_prompt": False})["timings"]
+    print(f"{label} {lang:3} continue@8k  tg {t['predicted_per_second']:5.1f}  draft {t.get('draft_n_accepted')}/{t.get('draft_n')}  n {t['predicted_n']}", flush=True)
+    i = text.find(funcs[lang]); assert i >= 0, (lang, funcs[lang])
+    ctx = text[max(0, i - 20000): i + 6000]
+    q = (f"Here is part of a source file:\n\n{ctx}\n\nReturn the complete `{funcs[lang]}` definition from above "
+         "unchanged except: rename its first local variable to a more descriptive name everywhere it is used. Output only code.")
+    for think in (False, True):
+        d = post("/v1/chat/completions", {"model": "local", "messages": [{"role": "user", "content": q}], "max_tokens": 400,
+                  "temperature": 0, "chat_template_kwargs": {"enable_thinking": think}})
+        t = d["timings"]; m = d["choices"][0]["message"]
+        print(f"{label} {lang:3} edit think={int(think)}  tg {t['predicted_per_second']:5.1f}  draft {t.get('draft_n_accepted')}/{t.get('draft_n')}  n {t['predicted_n']}  reasoning_chars {len(m.get('reasoning_content') or '')}", flush=True)
+```
+# Output
+n=2 py  continue@8k  tg  40.9  draft 99/120  n 160
+n=2 py  edit think=0  tg  42.9  draft 254/289  n 400  reasoning_chars 0
+n=2 py  edit think=1  tg  39.1  draft 236/325  n 400  reasoning_chars 895
+n=2 c   continue@8k  tg  40.5  draft 96/126  n 160
+n=2 c   edit think=0  tg  40.0  draft 249/298  n 400  reasoning_chars 0
+n=2 c   edit think=1  tg  35.6  draft 219/360  n 400  reasoning_chars 1551
+n=2 ts  continue@8k  tg  41.6  draft 97/122  n 160
+n=2 ts  edit think=0  tg  42.0  draft 254/290  n 400  reasoning_chars 0
+n=2 ts  edit think=1  tg  35.6  draft 216/365  n 400  reasoning_chars 1825
+n=2 cpp continue@8k  tg  40.8  draft 99/118  n 160
+n=2 cpp edit think=0  tg  43.3  draft 257/283  n 400  reasoning_chars 0
+n=2 cpp edit think=1  tg  37.3  draft 231/336  n 400  reasoning_chars 1542
+n=3 py  continue@8k  tg  41.7  draft 109/149  n 160
+n=3 py  edit think=0  tg  40.9  draft 269/390  n 400  reasoning_chars 0
+n=3 py  edit think=1  tg  35.9  draft 247/456  n 400  reasoning_chars 895
+n=3 c   continue@8k  tg  36.7  draft 99/179  n 160
+n=3 c   edit think=0  tg  40.0  draft 265/400  n 400  reasoning_chars 0
+n=3 c   edit think=1  tg  35.8  draft 243/467  n 400  reasoning_chars 1361
+n=3 ts  continue@8k  tg  42.3  draft 104/162  n 160
+n=3 ts  edit think=0  tg  39.9  draft 268/391  n 400  reasoning_chars 0
+n=3 ts  edit think=1  tg  32.3  draft 224/523  n 400  reasoning_chars 1825
+n=3 cpp continue@8k  tg  40.6  draft 106/156  n 160
+n=3 cpp edit think=0  tg  40.1  draft 268/392  n 400  reasoning_chars 0
+n=3 cpp edit think=1  tg  34.5  draft 239/479  n 400  reasoning_chars 1542
+
+none py  continue@8k  tg  27.2  draft None/None  n 160
+none py  edit think=0  tg  27.7  draft None/None  n 400  reasoning_chars 0
+none py  edit think=1  tg  27.2  draft None/None  n 400  reasoning_chars 838
+none c   continue@8k  tg  27.4  draft None/None  n 160
+none c   edit think=0  tg  27.8  draft None/None  n 400  reasoning_chars 0
+none c   edit think=1  tg  27.2  draft None/None  n 400  reasoning_chars 1734
+none ts  continue@8k  tg  26.6  draft None/None  n 160
+none ts  edit think=0  tg  27.7  draft None/None  n 400  reasoning_chars 0
+none ts  edit think=1  tg  27.0  draft None/None  n 400  reasoning_chars 1739
+none cpp continue@8k  tg  27.7  draft None/None  n 160
+none cpp edit think=0  tg  27.6  draft None/None  n 400  reasoning_chars 0
+none cpp edit think=1  tg  27.3  draft None/None  n 400  reasoning_chars 1551
