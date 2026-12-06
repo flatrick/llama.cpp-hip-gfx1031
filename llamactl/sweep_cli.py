@@ -1,4 +1,4 @@
-"""`llamactl sweep {ctx,moe,fit}` — measured fit/speed sweeps from the command line.
+"""`llamactl sweep {ctx,moe,fit,slots}` — measured fit/speed sweeps from the command line.
 
 Each arm launches llama-server with the model's resolved settings plus the
 arm's override, waits for it to load, records VRAM/GTT, granted context and
@@ -67,6 +67,17 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
                      help="also measure --cpu-moe (all experts on CPU) first")
     moe.add_argument("--keep-going", action="store_true",
                      help="don't stop at the first arm that is over budget / spills")
+
+    slots = kinds.add_parser(
+        "slots", help="N parallel slots × C context each: split vs unified KV, concurrent speed")
+    common(slots)
+    slots.add_argument("--slot-ctx", type=int, required=True, metavar="C",
+                       help="context per slot; each arm sets ctx_size = slots × C")
+    slots.add_argument("--slots", type=int, nargs="+", metavar="N",
+                       help="slot counts to try (default: slots in llamactl.toml, built-in 4)")
+    slots.add_argument("--layout", nargs="+", choices=sw.LAYOUTS, default=list(sw.LAYOUTS),
+                       help="KV layouts: split (ctx_size / N per slot) and/or unified "
+                            "(one shared pool); default both")
 
     fit = kinds.add_parser("fit", help="let upstream --fit size ctx/layers/MoE; report its choice")
     common(fit)
@@ -195,6 +206,16 @@ def _print_fit_summary(results: list[sw.ArmResult], model_id: str, fit_target: i
 
 # ── Entry ─────────────────────────────────────────────────────────────────────
 
+def slot_counts(args: argparse.Namespace, default: int) -> list[int]:
+    """--slots, else the global config's slots; validated with --slot-ctx."""
+    counts = args.slots or [default]
+    if any(n < 1 for n in counts):
+        raise CliError("--slots values must be at least 1")
+    if args.slot_ctx < 1:
+        raise CliError("--slot-ctx must be at least 1")
+    return counts
+
+
 def run(args: argparse.Namespace) -> int:
     ctx = load_model_context(args, args.repo_root)
     model, backend, base, global_cfg = ctx.model, ctx.backend, ctx.settings, ctx.global_cfg
@@ -225,6 +246,8 @@ def run(args: argparse.Namespace) -> int:
         arms = sw.moe_arms(args.values, args.ctx_size, args.floor)
         if not args.keep_going:
             stop_when = sw.moe_should_stop
+    elif args.sweep_kind == "slots":
+        arms = sw.slot_arms(slot_counts(args, global_cfg.slots), args.slot_ctx, args.layout)
     else:
         arms = [sw.fit_arm(args.fit_target, args.fit_ctx)]
 
@@ -265,12 +288,16 @@ def run(args: argparse.Namespace) -> int:
         _print_ctx_summary(results, budget.gib)
     elif args.sweep_kind == "moe":
         _print_moe_summary(results, model.id)
+    elif args.sweep_kind == "slots":
+        pass  # the rows are the comparison: per layout VRAM, verdict and concurrent speed
     else:
         _print_fit_summary(results, model.id, args.fit_target)
 
     meta = {"model": model.id, "backend": backend, "mode": mode, "kind": args.sweep_kind,
             "budget_gib": budget.gib, "reserve_gib": budget.reserve_gib,
             "fill_pct": args.fill, "filler_sha256": fill_sha}
+    if args.sweep_kind == "slots":
+        meta["slot_ctx"] = args.slot_ctx
     if args.json:
         args.json.write_text(sw.results_to_json(results, meta))
         print(f"\nwrote {args.json}")

@@ -29,8 +29,8 @@ added the change itself.
 
 ## 5. `sweep slots`
 
-- [ ] 5.1 Add `slot_arms(slots, slot_ctx, layouts)` (split: `no_kv_unified = true`, unified: `kv_unified = true`) and the `sweep slots` subparser (`--slot-ctx` required, `--slots` default from `GlobalConfig.slots`, `--layout split unified`); tests: `--slots 1 4 --slot-ctx 16384` gives `1 split`, `1 unified`, `4 split`, `4 unified` with the right `parallel`/`ctx_size`/layout key, and the mapped argv contains `--no-kv-unified` / `--kv-unified`; no `--slots` gives two arms at 4 slots
-- [ ] 5.2 Document `sweep slots` in `README.md` (usage, columns, split vs unified, the 4-slot default and `slots` key) and in the tools list of `AGENTS.md` and `openspec/config.yaml` context; verify the README example command parses (`python -m llamactl sweep slots --help`)
+- [x] 5.1 Add `slot_arms(slots, slot_ctx, layouts)` (split: `no_kv_unified = true`, unified: `kv_unified = true`) and the `sweep slots` subparser (`--slot-ctx` required, `--slots` default from `GlobalConfig.slots`, `--layout split unified`); tests: `--slots 1 4 --slot-ctx 16384` gives `1 split`, `1 unified`, `4 split`, `4 unified` with the right `parallel`/`ctx_size`/layout key, and the mapped argv contains `--no-kv-unified` / `--kv-unified`; no `--slots` gives two arms at 4 slots
+- [x] 5.2 Document `sweep slots` in `README.md` (usage, columns, split vs unified, the 4-slot default and `slots` key) and in the tools list of `AGENTS.md` and `openspec/config.yaml` context; verify the README example command parses (`python -m llamactl sweep slots --help`)
 
 ## 6. `--slots` on `sweep moe` and `find`
 

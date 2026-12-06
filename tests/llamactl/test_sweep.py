@@ -1,6 +1,7 @@
 """Tests for llamactl.core.sweep — no GPU, no server: a scripted fake SweepEnv."""
 from __future__ import annotations
 
+import argparse
 import json
 import threading
 from pathlib import Path
@@ -13,6 +14,9 @@ from llamactl.core.lifecycle import ServerInfo, ServerState
 from llamactl.core.monitor import VramSnapshot
 from llamactl.core.serverapi import Timings
 from llamactl.cli_common import parse_set as _parse_set
+from llamactl import sweep_cli
+from llamactl.cli_common import CliError
+from llamactl.core.mapper import to_argv
 from llamactl.sweep_cli import format_row
 
 GIB = sw.GIB_KIB
@@ -425,6 +429,49 @@ def test_four_slots_are_filled_at_once() -> None:
         assert target - 64 <= 2 * len(prompt.split()) <= target + 64
     assert r.fill_concurrent is not None and r.fill_concurrent.requests == 4
     assert r.fill_vram_gib == pytest.approx(7.1)  # read after the last fill returned
+
+
+def test_slot_arms_two_counts_both_layouts() -> None:
+    arms = sw.slot_arms([4, 1], 16384, ["unified", "split"])
+    assert [a.label for a in arms] == ["1 split", "1 unified", "4 split", "4 unified"]
+    for a in arms:
+        n = int(a.label.split()[0])
+        assert a.overrides["parallel"] == n and a.overrides["ctx_size"] == n * 16384
+    split, unified = arms[2].overrides, arms[3].overrides
+    assert "--no-kv-unified" in to_argv(split) and "--kv-unified" not in to_argv(split)
+    assert "--kv-unified" in to_argv(unified) and "--no-kv-unified" not in to_argv(unified)
+
+
+def test_split_arm_overrides_a_unified_base_config() -> None:
+    [arm] = sw.slot_arms([4], 16384, ["split"])
+    settings = sw.apply_arm({"kv_unified": True, "parallel": 1}, arm)
+    argv = to_argv(settings)
+    assert "--kv-unified" not in argv and "--no-kv-unified" in argv
+
+
+def _sweep_args(*argv: str) -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    sweep_cli.add_parser(parser.add_subparsers(), Path("."))
+    return parser.parse_args(["sweep", "slots", "m", *argv])
+
+
+def test_sweep_slots_defaults_to_the_configured_slot_count() -> None:
+    args = _sweep_args("--slot-ctx", "32768")
+    assert args.layout == ["split", "unified"]
+    counts = sweep_cli.slot_counts(args, default=4)
+    assert [a.label for a in sw.slot_arms(counts, args.slot_ctx, args.layout)] == \
+        ["4 split", "4 unified"]
+    assert sweep_cli.slot_counts(args, default=2) == [2]
+    assert sweep_cli.slot_counts(_sweep_args("--slot-ctx", "1", "--slots", "1", "4"), 4) == [1, 4]
+
+
+def test_sweep_slots_rejects_bad_values() -> None:
+    with pytest.raises(CliError, match="--slots"):
+        sweep_cli.slot_counts(_sweep_args("--slot-ctx", "1024", "--slots", "0"), 4)
+    with pytest.raises(CliError, match="--slot-ctx"):
+        sweep_cli.slot_counts(_sweep_args("--slot-ctx", "0"), 4)
+    with pytest.raises(SystemExit):
+        _sweep_args("--slots", "4")  # --slot-ctx is required
 
 
 def test_server_dying_during_load_is_a_fail_with_log_tail() -> None:

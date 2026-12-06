@@ -67,6 +67,7 @@ default_mode = "native"       # native | container (container = A/B builds)
 port = 8080
 reserve_gb = 1.5              # VRAM to leave for other processes
 name_prefix = "llamactl"
+slots = 4                     # slot count `sweep slots` tests without --slots
 # hf_cache = "~/.cache/huggingface"
 # llama_cache = "~/.cache/llama.cpp"
 ```
@@ -160,6 +161,11 @@ python -m llamactl sweep moe MODEL --ctx-size 65536 --values 36 33 30 27 24
 
 # Let llama.cpp's --fit size ctx / layers / MoE split and report what it chose
 python -m llamactl sweep fit MODEL --fit-target 1536 --fit-ctx 32768
+
+# Parallel slots (several agents on one server): 4 slots × 32k each,
+# split vs unified KV, all slots busy at once
+python -m llamactl sweep slots MODEL --slot-ctx 32768
+python -m llamactl sweep slots MODEL --slot-ctx 32768 --slots 1 2 4 --layout split
 ```
 
 Each arm starts llama-server (native by default, `--mode container` for an
@@ -179,15 +185,38 @@ prompt tokens and prefill/generation speed at that depth. GTT growth during
 the fill counts as `spill?`, and fill-time VRAM counts against the budget.
 Filling a 262k context takes many minutes per arm; set `--fill-timeout`.
 
+**`sweep slots`** answers "do N agents with C tokens each fit, and how fast do
+they run together". Each arm sets `parallel = N` and `ctx_size = N × C` in one
+of two KV layouts, so both hold the same KV:
+
+- `split` (`--no-kv-unified`): each slot gets a fixed `ctx_size / N`.
+- `unified` (`--kv-unified`): one shared pool of `ctx_size`; one agent may use
+  more than its share, all together no more than the pool.
+
+Without `--slots` it tests `slots` from `configs/llamactl.toml` (4, llama-server's
+auto slot count). The slot count in a row is the one the server reports
+(`/props` `total_slots`, else `/slots`); an arm whose server runs a different
+number than `parallel` asks for fails. The `ctx` column is the context **per
+slot**, and `clamped` means a slot got less than its share.
+
+With more than one slot, the speed sample (and `--fill`) sends one request per
+slot **at the same time**, each with its own first line so no slot reuses
+another's cached prompt, and all of equal length (`ignore_eos`). The `tg t/s`
+column is then the decode rate summed over the requests; the note adds
+end-to-end throughput (all tokens / wall time, prefill included: what the
+agents experience), per-request tg min/mean and mean prefill. On a hybrid
+model each slot adds its recurrent state (`RS buffer` in the results JSON), and
+unified KV adds compute buffer; see the tuning guide's `parallel` section.
+
 | Verdict | Meaning |
 |---|---|
 | `ok` | loaded, within budget, reserve still free |
 | `tight` | whole-GPU free VRAM after load is below the reserve |
 | `over` | the server's VRAM exceeds the budget |
 | `spill?` | GTT grew more than 0.25 GiB over the sweep's lowest reading; VRAM plateaus when allocations spill, so VRAM alone can't show it |
-| `clamped` | granted context < requested; excluded from the line fit (rounding up to a multiple of 256 is not a clamp) |
+| `clamped` | granted context (per slot) < target (`ctx_size / slots` for split KV); excluded from the line fit (rounding up to a multiple of 256 is not a clamp) |
 | `fit-failed` | llama.cpp's `--fit` failed; it only *warns* and carries on (not counted when the arm itself sets `n_cpu_moe`, `n_gpu_layers` etc. and `--fit` reports "already set by user") |
-| `fail` | did not load; the server log tail is shown |
+| `fail` | did not load (the server log tail is shown), runs another slot count than `parallel`, or a concurrent request failed |
 
 Guards: it refuses to start if anything already answers on the port (a foreign
 server would be measured instead), and arms run with `--verbosity 4` because

@@ -34,6 +34,9 @@ context: |
   - `python -m llamactl sweep ctx|moe|fit MODEL`: real launches; measures the server's
     own VRAM and GTT (fdinfo), granted ctx (/props), tok/s, MTP draft acceptance;
     `--fill PCT` re-measures after filling the context.
+  - `python -m llamactl sweep slots MODEL --slot-ctx C [--slots N...]`: N parallel
+    slots (default 4, `slots` in llamactl.toml) with C tokens each, split vs unified
+    KV; with N > 1 the speed sample and --fill send N requests at once.
   - `python -m llamactl bench MODEL [--engine auto|server|llama-bench]
     [--samplers greedy|config] [--reps N]`: pp/tg tok/s at context depths. The
     server engine times through llama-server with the public-domain book filler

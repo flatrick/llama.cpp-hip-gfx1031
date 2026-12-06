@@ -680,6 +680,34 @@ def ctx_arms(values: Sequence[int]) -> list[Arm]:
     return [Arm(str(v), {"ctx_size": v}) for v in sorted(values)]
 
 
+# ── slot sweep ────────────────────────────────────────────────────────────────
+
+LAYOUTS: tuple[str, ...] = ("split", "unified")
+
+
+def layout_keys(layout: str) -> dict[str, Any]:
+    """Explicit KV layout flags: split → --no-kv-unified, unified → --kv-unified. Neither
+    relies on llama-server's default (unified only when --parallel is auto)."""
+    if layout == "split":
+        return {"kv_unified": False, "no_kv_unified": True}
+    if layout == "unified":
+        return {"kv_unified": True, "no_kv_unified": False}
+    raise ValueError(f"unknown KV layout {layout!r} (expected one of {', '.join(LAYOUTS)})")
+
+
+def slot_overrides(slots: int, slot_ctx: int, layout: str) -> dict[str, Any]:
+    """Settings for `slots` slots with `slot_ctx` tokens each: the total ctx_size is
+    slots × slot_ctx in both layouts, so they hold the same KV."""
+    return {"parallel": slots, "ctx_size": slots * slot_ctx, **layout_keys(layout)}
+
+
+def slot_arms(slots: Sequence[int], slot_ctx: int, layouts: Sequence[str]) -> list[Arm]:
+    """One arm per slot count and layout, ascending slot count, split before unified."""
+    order = sorted(set(layouts), key=LAYOUTS.index)
+    return [Arm(f"{n} {lay}", slot_overrides(n, slot_ctx, lay))
+            for n in sorted(set(slots)) for lay in order]
+
+
 # ── moe sweep ─────────────────────────────────────────────────────────────────
 
 def moe_arms(values: Sequence[int], ctx_size: int | None, floor: bool) -> list[Arm]:
