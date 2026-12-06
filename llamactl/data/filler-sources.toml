@@ -1,0 +1,55 @@
+# Public-domain books for deep-context bench prompts (llamactl/core/filler.py).
+#
+# The books are NOT committed: they are downloaded from `url` into public-domain/
+# (git-ignored) on first use, as pg<ebook>.txt. `filler` is the book's position in
+# the filler text; books without it are listed for later experiments only
+# (drama repeats speaker labels and maxims are list-like, both inflate MTP draft
+# acceptance). `sha256` is of the normalized body: the text between the
+# "*** START OF" and "*** END OF" marker lines, LF line endings, outer blank
+# lines removed, one final newline.
+
+[[book]]
+ebook = 2701
+title = "Moby Dick; Or, The Whale (Herman Melville)"
+url = "https://www.gutenberg.org/cache/epub/2701/pg2701.txt"
+filler = 1
+sha256 = "b8d4a465cfb1eb0c7c8a3bd597f0af7666d00caa5d3a40aa52f7af9819e31d7b"
+
+[[book]]
+ebook = 345
+title = "Dracula (Bram Stoker)"
+url = "https://www.gutenberg.org/cache/epub/345/pg345.txt"
+filler = 2
+sha256 = "2635b9382f91c01395b822cce6ba622389b2882855c6029f9cb4eb19b5a421db"
+
+[[book]]
+ebook = 84
+title = "Frankenstein; or, The Modern Prometheus (Mary Wollstonecraft Shelley)"
+url = "https://www.gutenberg.org/cache/epub/84/pg84.txt"
+filler = 3
+sha256 = "bde72e6909fb0caebf375b81f7a63140d2b6ffab49a473c670a498dee96934a8"
+
+[[book]]
+ebook = 43
+title = "The Strange Case of Dr. Jekyll and Mr. Hyde (Robert Louis Stevenson)"
+url = "https://www.gutenberg.org/cache/epub/43/pg43.txt"
+filler = 4
+sha256 = "688062a341d34e7ef6718ecb5e352978b136766ea4131966f4245ccff9ac6000"
+
+[[book]]
+ebook = 1727
+title = "The Odyssey (Homer, tr. Samuel Butler)"
+url = "https://www.gutenberg.org/cache/epub/1727/pg1727.txt"
+sha256 = "77f39f6d3aa78c121d6c6331786ace36ac847020071f32ccfdc1d4c4f5129fa8"
+
+[[book]]
+ebook = 132
+title = "The Art of War (Sunzi, tr. Lionel Giles)"
+url = "https://www.gutenberg.org/cache/epub/132/pg132.txt"
+sha256 = "177f57b6f7249188f0ed2745691f1c8c32f18fe7aae2862a9be7ba79c4f4045a"
+
+[[book]]
+ebook = 100
+title = "The Complete Works of William Shakespeare"
+url = "https://www.gutenberg.org/cache/epub/100/pg100.txt"
+sha256 = "bfb5a5764506115cbae33bfdf66014697ef69d06339f001db209d3f2a56c83fc"
