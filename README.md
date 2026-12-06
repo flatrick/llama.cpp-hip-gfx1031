@@ -18,22 +18,29 @@ Plan and progress of the current rework: [`docs/plan-fit-finder.md`](docs/plan-f
 
 ## Workflow
 
+The one-shot way:
+
 ```bash
-python -m llamactl machine                         # 1. what the GPU can give right now
-python -m llamactl plan  qwen3.6-35b-a3b-mtp       # 2. instant projection (seconds, no launch)
-python -m llamactl sweep moe qwen3.6-35b-a3b-mtp \
-       --ctx-size 262144 --values 36 35 34 --fill 90   # 3. confirm with real launches
-python -m llamactl bench qwen3.6-35b-a3b-mtp \
-       --n-cpu-moe 34 35 36                        # 4. speed at context depths
-# 5. put the winner into configs/models/<id>.toml, then:
-python run.py --model qwen3.6-35b-a3b-mtp          # 6. start it
+python -m llamactl machine                              # what the GPU can give right now
+python -m llamactl find qwen3.6-35b-a3b-mtp --ctx 65536 # plan → real launches → bench
+python -m llamactl find qwen3.6-35b-a3b-mtp --ctx 65536 --fill 80 --write   # + store it
+python run.py --model qwen3.6-35b-a3b-mtp               # start it
 ```
 
-`plan` costs seconds and loads nothing, so use it to narrow the search;
-`sweep` costs a model load per setting and is the ground truth; `bench` times
-prefill and generation at chosen depths. Every one of them saves its result
-under `results/` (see below). Coming next (see the plan): `find --write`, which
-does steps 2–5 in one go.
+The same steps by hand, when you want to look at each one:
+
+```bash
+python -m llamactl plan  qwen3.6-35b-a3b-mtp            # instant projection (seconds)
+python -m llamactl sweep moe qwen3.6-35b-a3b-mtp \
+       --ctx-size 65536 --values 32 31 30 --fill 80     # confirm with real launches
+python -m llamactl bench qwen3.6-35b-a3b-mtp \
+       --n-cpu-moe 30 31 32                             # speed at context depths
+```
+
+`plan` costs seconds and loads nothing; `sweep` costs a model load per setting
+and is the ground truth; `bench` times prefill and generation at chosen depths;
+`find` chains them, starting the real launches next to the projected answer.
+Every one of them saves its result under `results/` (see below).
 
 ## Requirements
 
@@ -204,6 +211,36 @@ first and take a while. It measures speed only: llama-bench sizes its context to
 the test, not to `ctx_size`, and has no speculative decoding, so an MTP
 speed-up shows up in `sweep` (`tg t/s`, `draft`) but not here.
 
+### `llamactl find` — the whole search in one command
+
+```bash
+python -m llamactl find MODEL                     # target = the model's ctx_size
+python -m llamactl find MODEL --ctx 131072 --fill 80
+python -m llamactl find MODEL --ctx 65536 --cache q8_0 --write
+```
+
+1. **plan**: `llama-fit-params` picks the candidate against the live budget.
+   MoE: the smallest `n_cpu_moe` for the target context. Dense: the largest
+   context (or the requested one).
+2. **confirm**: real launches start at the candidate and step one setting at a
+   time. MoE: if it measures `ok`, try one fewer CPU layer, up to two steps; if
+   not, add layers until one is `ok`. Dense: step the context down. Only `ok`
+   counts. `tight`, `over`, `spill?`, `clamped` and `fail` all mean keep looking.
+   `--fill PCT` confirms each arm with a nearly full context (slow, safest).
+3. **bench**: llama-bench speed of the winner at depth 0 and 32k (`--depths`,
+   `--no-bench`).
+4. **report**: the winning keys (`ctx_size`, `n_cpu_moe`, and the KV types with
+   `--cache`). `--write` stores them in `configs/models/<id>.toml`, keeping
+   comments, in the section where each key takes effect: `[backends.<backend>]`
+   if it already sets that key, else `[settings]`.
+
+Measured on b13022, Qwen3.6-35B-A3B-MTP at 64k with a 1.5 GiB reserve, in about
+4.5 minutes:
+- plan suggested `n_cpu_moe = 31`;
+- 31 measured 9.30 GiB (`ok`) and 30 measured 9.84 GiB (`over`);
+- bench at 31: 32.5 t/s generation at depth 0, 29.1 t/s at 32k (without MTP;
+  the sweep measured 40.9 t/s with MTP).
+
 ### Results
 
 `plan`, `sweep` and `bench` each write
@@ -235,11 +272,28 @@ curl -s http://127.0.0.1:8080/health
 curl -s http://127.0.0.1:8080/props | jq .default_generation_settings.n_ctx
 ```
 
-## A/B: other llama.cpp versions and Vulkan (containers)
+## A/B: other llama.cpp versions and Vulkan
 
-Native is the default. Containers exist to compare another llama.cpp revision
-or the Vulkan backend on the same settings (`--mode container` on `sweep`,
-`--container` on `run.py`).
+The system llama.cpp is the default for every measurement. To compare another
+revision or backend on the same settings, build it once and pass `--build` to
+`sweep`, `find` or `bench`:
+
+```bash
+python -m llamactl build b13100                         # native, <default_backend>-native
+python -m llamactl build branch:master --target vulkan-native
+python -m llamactl build latest-tag --target rocm-image # container image
+python -m llamactl builds                               # list; `builds rm SPEC --yes`
+python -m llamactl find MODEL --ctx 65536 --build b13100
+```
+
+Native builds are static and provide `llama-server`, `llama-bench` and
+`llama-fit-params` from one source (in `state/builds/<sha>/<target>/`), so every
+step of `find` uses the same revision. They need the toolchain on the host
+(`cmake`, `ninja`, `hipcc` and hipBLAS headers for ROCm; `glslc` and Vulkan
+headers for Vulkan). Image builds run the server in a container; `bench` and
+the projection then use the system tools.
+
+The shell scripts build images directly:
 
 ```bash
 bash build.docker-rocm.sh                    # image from the pinned llama.cpp-src submodule
@@ -257,7 +311,7 @@ in its TOML, or per run with `--image`. Build gotchas:
 ## Development
 
 ```bash
-python -m pytest -q      # ~260 tests, < 1 s, no GPU needed
+python -m pytest -q      # ~300 tests, < 1 s, no GPU needed
 pyright                  # 0 errors expected
 ```
 
@@ -269,9 +323,12 @@ pyright                  # 0 errors expected
 | `llamactl/core/project.py` | `llama-fit-params` projection and searches |
 | `llamactl/core/machine.py` | GPU memory, VRAM holders, tool info, budget |
 | `llamactl/core/sweep.py` | measured sweeps (launch, wait, measure, stop) |
+| `llamactl/core/bench.py` | llama-bench wrapper (speed at depths) |
+| `llamactl/core/find.py` | candidate search used by `find` |
+| `llamactl/core/results.py` | `results/` store with evidence |
 | `llamactl/core/lifecycle.py`, `runtime.py`, `monitor.py` | launching native/container servers, fdinfo VRAM |
-| `llamactl/core/builds.py`, `registry.py` | container image builds and their registry (A/B) |
-| `llamactl/*_cli.py` | the `machine`, `plan`, `sweep` subcommands |
+| `llamactl/core/builds.py`, `registry.py` | native and image builds of other revisions, and their registry (A/B) |
+| `llamactl/*_cli.py` | the `machine`, `plan`, `bench`, `sweep`, `find`, `build(s)` subcommands |
 | `run.py` | convenience launcher |
 | `configs/` | machine and model configs |
 | `opencode.json` | a client config pointing OpenCode at `http://127.0.0.1:8080/v1` |

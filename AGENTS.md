@@ -23,6 +23,8 @@ Plan and progress: `docs/plan-fit-finder.md`.
 - `python -m llamactl plan MODEL`: instant projection via `llama-fit-params`.
 - `python -m llamactl sweep ctx|moe|fit MODEL [--fill PCT]`: real launches, measured VRAM/GTT/speed (at depth with `--fill`).
 - `python -m llamactl bench MODEL`: llama-bench prefill/generation tok/s at context depths (no MTP).
+- `python -m llamactl find MODEL --ctx N [--fill PCT] [--write]`: plan → confirm with real launches → bench; `--write` stores the winner in the model TOML.
+- `python -m llamactl build REF` / `builds`: other llama.cpp revisions; `--build SPEC` on sweep/find/bench.
 - Every command saves `results/<model>/<UTC>-<kind>.json` with build/GPU evidence.
 - `python run.py --model MODEL`: start a config (native; `--container` for images).
 - Configs: `configs/llamactl.toml` (`reserve_gb`, defaults) and

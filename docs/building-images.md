@@ -3,7 +3,8 @@
 Notes on the ROCm and Vulkan container builds, captured so recurring gotchas
 don't have to be rediscovered. Measuring uses the native llama.cpp by default;
 images exist to compare another llama.cpp revision or the Vulkan backend on the
-same settings (`--mode container` / `--image`). Both images compile
+same settings (`--build`, `--mode container` / `--image`); `llamactl build`
+also makes static native builds of any revision. Both images compile
 `llama-server` from a llama.cpp source snapshot via `Dockerfile.rocm` /
 `Dockerfile.vulkan`, driven by the `build.docker-*.sh` and
 `build.llama-ref.docker-*.sh` scripts (and `llamactl/core/builds.py`, which

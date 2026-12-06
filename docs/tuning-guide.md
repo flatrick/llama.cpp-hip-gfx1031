@@ -267,6 +267,9 @@ the configs carry them per model and per preset.
 
 ## Finding settings for a model
 
+`python -m llamactl find MODEL --ctx N --fill 80 --write` does steps 3–6 below
+in one go. By hand:
+
 1. `python -m llamactl machine`: check what else holds VRAM right now.
 2. Decide the context you want and the reserve you need for the rest of the
    desktop (`reserve_gb`, or `--reserve`).
@@ -284,8 +287,9 @@ the configs carry them per model and per preset.
 6. Write the result into `configs/models/<id>.toml`. Each step's numbers are
    in `results/<model>/`.
 
-To compare backends or llama.cpp versions on the same settings, run the same
-`sweep` with `--mode container --backend vulkan` or with `--image <tag>`.
+To compare llama.cpp versions or backends on the same settings, build the
+other revision with `llamactl build REF [--target vulkan-native]` and run the
+same `find`/`sweep`/`bench` with `--build REF`.
 
 ---
 
