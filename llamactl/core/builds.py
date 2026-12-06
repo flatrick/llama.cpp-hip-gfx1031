@@ -38,6 +38,12 @@ ROCM_CMAKE_FLAGS = [
     "-DCMAKE_PREFIX_PATH=/opt/rocm",
     "-DLLAMA_BUILD_BORINGSSL=ON",
 ]
+# Native builds only: link statically so the copied binaries don't depend on
+# libllama/libggml .so files inside the (deleted) temporary build directory.
+NATIVE_EXTRA_CMAKE_FLAGS = ["-DBUILD_SHARED_LIBS=OFF"]
+# Everything the finder runs, built from the same source so A/B numbers compare.
+NATIVE_TOOLS = ("llama-server", "llama-bench", "llama-fit-params")
+
 VULKAN_CMAKE_FLAGS = [
     "-DGGML_VULKAN=ON",
     "-DCMAKE_BUILD_TYPE=Release",
@@ -325,14 +331,16 @@ def build_native(
     build_dir = src_dir / "build"
     jobs = str(os.cpu_count() or 1)
     yield from stream_runner(
-        ["cmake", "-S", str(src_dir), "-B", str(build_dir), "-G", "Ninja", *flags], None,
+        ["cmake", "-S", str(src_dir), "-B", str(build_dir), "-G", "Ninja", *flags,
+         *NATIVE_EXTRA_CMAKE_FLAGS], None,
     )
     yield from stream_runner(
-        ["cmake", "--build", str(build_dir), "--target", "llama-server", "-j", jobs], None,
+        ["cmake", "--build", str(build_dir), "--target", *NATIVE_TOOLS, "-j", jobs], None,
     )
     out_dir.mkdir(parents=True, exist_ok=True)
-    copier(build_dir / "bin" / "llama-server", out_dir / "llama-server")
-    yield f"copied llama-server → {out_dir / 'llama-server'}"
+    for tool in NATIVE_TOOLS:
+        copier(build_dir / "bin" / tool, out_dir / tool)
+        yield f"copied {tool} → {out_dir / tool}"
 
 
 @dataclass(frozen=True)
