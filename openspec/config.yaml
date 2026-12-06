@@ -36,6 +36,11 @@ context: |
     `--fill PCT` re-measures after filling the context.
   - `python -m llamactl bench MODEL`: llama-bench pp/tg tok/s at context depths
     (speed only; no speculative decoding).
+  - `python -m llamactl find MODEL --ctx N [--fill PCT] [--write]`: plan picks a
+    candidate, real launches step to the best `ok` setting, bench times it;
+    --write stores the tuned keys in the model TOML.
+  - `python -m llamactl build REF` / `builds`: other revisions (static native builds
+    with server, bench and fit-params, or images); `--build SPEC` on sweep/find/bench.
   - Results: `results/<model>/<UTC>-<kind>.json` with build/GPU evidence.
   - `python run.py --model MODEL`: start a config (native; --container for images).
   - Configs: `configs/llamactl.toml` (reserve_gb, defaults) and
@@ -63,11 +68,12 @@ context: |
     `llamactl/core/gguf.py` must still find the file.
 
   ## Decision logic
-  - New model → `plan` first (seconds), then confirm the suggestion with `sweep`.
+  - New model → `find MODEL --ctx N` (or `plan` then `sweep` by hand).
   - MoE model → trade ctx against n_cpu_moe; the smallest n_cpu_moe that fits is best.
   - Native launch dies at warmup with "device kernel image is invalid" → check the
     HSA override against the build's gfx targets (`llamactl machine`).
-  - Comparing builds or backends → same `sweep` with `--mode container` / `--image`.
+  - Comparing builds or backends → `llamactl build REF`, then the same command with
+    `--build REF`.
 
 rules:
   proposal:

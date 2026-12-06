@@ -93,6 +93,20 @@ With `--fill PCT`, each loaded arm SHALL send a prompt sized with the server's `
 - WHEN `plan` completes without `--no-save`
 - THEN a `-plan.json` file exists for the model containing `environment`, `gpu_before`, `settings` and `rows`
 
+### Requirement: One-shot find
+`llamactl find` SHALL take its candidate from the projection (MoE: smallest `n_cpu_moe` for the target context; dense: largest context), SHALL confirm with real launches stepping one setting at a time from the candidate until the best setting whose verdict is `ok` (MoE: try fewer CPU layers after an `ok`, more after a failure; dense: step the context down), SHALL time the winner with llama-bench unless disabled, and with `--write` SHALL store the tuned keys in the model TOML, preserving comments, in `[backends.<backend>]` when that section already sets the key and in `[settings]` otherwise.
+
+#### Scenario: Projection was optimistic
+- WHEN the projected `n_cpu_moe` measures `over` and one more CPU layer measures `ok`
+- THEN `find` reports the larger value as the winner and `--write` stores it
+
+### Requirement: Registered builds for A/B
+`llamactl build REF` SHALL build another llama.cpp revision and register it; native targets SHALL be linked statically and provide `llama-server`, `llama-bench` and `llama-fit-params` from the same source. `--build SPEC` on `sweep`, `find` and `bench` SHALL resolve a registered build by build tag, sha prefix, requested ref or image tag, and SHALL fail with a listing when the spec is ambiguous.
+
+#### Scenario: Native build tools
+- WHEN a native build is registered and `find --build b13100` runs
+- THEN the server, the projection and the bench step all use binaries from that build
+
 ### Requirement: Native ROCm GPU-target handling
 Native ROCm launches SHALL set `HSA_OVERRIDE_GFX_VERSION=10.3.0` only when the binary and its linked `libggml-hip` contain no gfx1031 code, and SHALL leave an override already present in the environment untouched.
 
