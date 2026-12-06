@@ -275,11 +275,10 @@ def test_build_native_rocm_configure_compile_and_copy(tmp_path):
         cmds.append(cmd)
         return iter(())
 
-    copied = {}
+    copied = []
 
     def copier(src, dst):
-        copied["src"] = src
-        copied["dst"] = dst
+        copied.append((src, dst))
 
     src = tmp_path / "ctx"
     out = tmp_path / "out"
@@ -290,11 +289,13 @@ def test_build_native_rocm_configure_compile_and_copy(tmp_path):
     assert configure[6] == "Ninja"
     for flag in ROCM_CMAKE_FLAGS:
         assert flag in configure
+    # static, so the copied binaries survive deletion of the build dir
+    assert "-DBUILD_SHARED_LIBS=OFF" in configure
     assert compile_[:4] == ["cmake", "--build", str(src / "build"), "--target"]
-    assert compile_[4] == "llama-server"
-    assert copied["src"] == src / "build" / "bin" / "llama-server"
-    assert copied["dst"] == out / "llama-server"
-    assert any("copied" in line for line in lines)
+    assert compile_[4:7] == ["llama-server", "llama-bench", "llama-fit-params"]
+    assert copied == [(src / "build" / "bin" / t, out / t)
+                      for t in ("llama-server", "llama-bench", "llama-fit-params")]
+    assert sum("copied" in line for line in lines) == 3
 
 
 def test_build_native_vulkan_uses_vulkan_flags(tmp_path):

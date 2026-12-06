@@ -1,5 +1,8 @@
 [tool.pytest.ini_options]
-asyncio_mode = "strict"
+addopts = "-p no:asyncio"  # globally installed plugin; no async tests here
+# Keep pytest out of the llama.cpp-src submodule (its scripts/ carry test
+# dirs with deps we don't install).
+testpaths = ["tests", "test_run.py"]
 
 [tool.pyright]
 # Type-checking config for the repo. Run with: `pyright` (uses this section).
@@ -8,12 +11,8 @@ typeCheckingMode = "standard"
 
 include = [
     "llamactl",
-    "stress_harness",
     "tests",
     "run.py",
-    "vram_calc.py",
-    "vram_inspect.py",
-    "stress_test.py",
     "test_run.py",
     "conftest.py",
 ]
@@ -25,19 +24,14 @@ exclude = [
     "build",
 ]
 
-# pyperclip ships without type stubs and is an optional clipboard dep; missing
-# stub source is expected, not a problem to flag.
-reportMissingModuleSource = false
-
 # Tests intentionally use loose/partial stand-ins: dummy configs in place of
 # GlobalConfig, hand-built HTTPError(url=None, ...), monkeypatched private
-# attributes, and reads of widget internals (_options, _model_map). These are
-# deliberate for white-box testing, so the strict argument/attribute checks add
+# attributes. These are deliberate for white-box testing, so the strict argument/attribute checks add
 # noise without catching real production bugs. Relax them for the tests tree only.
 [[tool.pyright.executionEnvironments]]
 root = "tests"
 # Keep the repo root on the import path so tests resolve the top-level
-# `llamactl` / `stress_harness` packages (the env root would otherwise be tests/).
+# `llamactl` package and run.py (the env root would otherwise be tests/).
 extraPaths = ["."]
 reportArgumentType = false
 reportAttributeAccessIssue = false

@@ -2,103 +2,96 @@ schema: spec-driven
 
 context: |
   ## Purpose
-  This repo is a living compatibility guide for running OpenCode against a local
-  llama.cpp server on an AMD RX 6700 XT (gfx1031) on Arch Linux / EndeavourOS.
-  The current documented path is container-first: build `llama-cpp-gfx1031:latest`
-  with `build.docker-rocm.sh`, then run one of the `*.docker-rocm.sh` launchers.
-  It is verified only for gfx1031. The setup can break due to Arch's rolling-release
-  pace, ROCm container updates, llama.cpp changes, and HuggingFace repo changes.
+  A fit & speed finder for llama.cpp on one machine (AMD RX 6700 XT, gfx1031,
+  Arch / EndeavourOS). For a given model it answers: which settings fit while
+  leaving VRAM for other processes, the largest usable context, for MoE models
+  the smallest `n_cpu_moe` (most experts in VRAM), and how fast it runs.
+  It is NOT a launcher or dashboard; `run.py` only starts a found config.
+  Plan and progress: `docs/plan-fit-finder.md`.
 
   ## Hardware
-  - GPU: AMD RX 6700 XT 12GB (gfx1031)
+  - GPU: AMD RX 6700 XT 12 GB (gfx1031)
   - CPU: AMD Ryzen 5 5600X
-  - RAM: 32GB
+  - RAM: 32 GB
 
-  ## gfx1031 / gfx1030 Relationship
-  gfx1031 (RX 6700 XT) and gfx1030 (RX 6800 XT) share the same RDNA2 ISA but ROCm treats
-  them differently. The current repo works around that by compiling llama.cpp for
-  gfx1030 inside the container and baking in `HSA_OVERRIDE_GFX_VERSION=10.3.0`:
-  - [2026-03] rocBLAS ships broken or missing gfx1031 kernel binaries; gfx1030 is the stable path
-  - `Dockerfile.rocm` sets `HSA_OVERRIDE_GFX_VERSION=10.3.0` and `-DAMDGPU_TARGETS=gfx1030`
-  - Do not suggest the old host-native `llama.cpp-hip` / AUR flow as the default path for this repo
-  - If `Dockerfile.rocm` changes, rebuild with `bash build.docker-rocm.sh --force`
+  ## llama.cpp builds
+  - Native (default for measuring): AUR `llama-cpp-rocm-git` in /usr/bin
+    (`llama-server`, `llama-bench`, `llama-fit-params`), compiled for gfx1031 only.
+    It must run WITHOUT `HSA_OVERRIDE_GFX_VERSION`; forcing 10.3.0 aborts at warmup
+    with "ROCm error: device kernel image is invalid".
+    `llamactl.core.lifecycle.native_rocm_env` sets the override only for builds
+    without gfx1031 code.
+  - Containers (A/B only): `Dockerfile.rocm` (gfx1030 + HSA_OVERRIDE_GFX_VERSION=10.3.0,
+    ISA-identical to gfx1031) and `Dockerfile.vulkan`, built from the `llama.cpp-src`
+    submodule (pinned 7f6ead10, ~b13019) or any upstream ref via
+    `build.llama-ref.docker-*.sh`.
+  - KV cache: `q8_0` works on ROCm and Vulkan and halves KV memory vs f16.
 
-  ## Breakage Taxonomy
-  Things that can break this setup independently:
-  - Linux kernel / permissions change: `/dev/kfd`, `/dev/dri`, `video`, or `render` access may break
-  - ROCm container base update: `rocm/dev-ubuntu-24.04:latest` may change build or runtime behaviour
-  - llama.cpp submodule update: CLI flags, performance, or ROCm behaviour may shift
-  - Dockerfile change: `AMDGPU_TARGETS`, `LLAMA_CURL`, or entrypoint behaviour may change
-  - HuggingFace model repo change: model URLs, filenames, or templates may move
-  - VRAM tuning change: `--ctx-size` / KV-cache settings can OOM even when the build succeeds
+  ## Tools
+  - `python -m llamactl machine`: VRAM now, VRAM holders, live budget, tool builds.
+  - `python -m llamactl plan MODEL`: instant projection via `llama-fit-params -fit off`;
+    bisects n_cpu_moe / ctx against budget = total - used now - reserve_gb.
+  - `python -m llamactl sweep ctx|moe|fit MODEL`: real launches; measures the server's
+    own VRAM and GTT (fdinfo), granted ctx (/props), tok/s, MTP draft acceptance;
+    `--fill PCT` re-measures after filling the context.
+  - `python -m llamactl bench MODEL`: llama-bench pp/tg tok/s at context depths
+    (speed only; no speculative decoding).
+  - `python -m llamactl find MODEL --ctx N [--fill PCT] [--write]`: plan picks a
+    candidate, real launches step to the best `ok` setting, bench times it;
+    --write stores the tuned keys in the model TOML.
+  - `python -m llamactl build REF` / `builds`: other revisions (static native builds
+    with server, bench and fit-params, or images); `--build SPEC` on sweep/find/bench.
+  - Results: `results/<model>/<UTC>-<kind>.json` with build/GPU evidence.
+  - `python run.py --model MODEL`: start a config (native; --container for images).
+  - Configs: `configs/llamactl.toml` (reserve_gb, defaults) and
+    `configs/models/<id>.toml`, whose keys are llama-server flags
+    (snake_case → --kebab-case).
 
-  ## Current Launcher Status
-  | Script                        | Status       | Reason                                          |
-  |-------------------------------|--------------|-------------------------------------------------|
-  | build.docker-rocm.sh          | ✅ working    | Builds or reuses `llama-cpp-gfx1031:latest`     |
-  | Q4_K_M.4_0q.docker-rocm.sh    | ✅ working    | Main q4_0 profile; longest documented ctx       |
-  | Q4_K_M.8_0q.docker-rocm.sh    | ✅ working    | Main q8_0 profile; slightly faster decode       |
-  | UD-Q4_K_XL.4_0q.docker-rocm.sh| ✅ working    | Higher-quality weights with q4_0 KV             |
-  | UD-Q4_K_XL.8_0q.docker-rocm.sh| ✅ working    | Higher-quality weights with q8_0 KV             |
-  | chatml.Q4_K_M.docker-rocm.sh  | ⚠️ secondary  | Present for chatml-specific runs; not the main README path |
-  | chatml.UD-Q4_K_XL.docker-rocm.sh | ⚠️ secondary | Present for chatml-specific runs; not the main README path |
+  ## Facts that shape decisions
+  - `--fit` (on by default) is disabled by any n_gpu_layers other than -1 and by any
+    n_cpu_moe / tensor override; it only warns on failure, never exits non-zero.
+  - `-ngl -1` means auto, not all.
+  - Spill to GTT makes VRAM plateau while tok/s collapses: judge fit by GTT and
+    measured-vs-projected, not VRAM alone.
+  - The server can grant a smaller context than requested; read /props.
+  - llama-fit-params cannot project an MTP/draft context or an mmproj; `plan` adds
+    explicit margins (+0.75 / +1.10 GiB).
+  - `--no-mmap` is gone upstream; use `load_mode = "none"`.
+  - llama-server defaults: --parallel auto (4 slots, unified KV), -cram 8192,
+    flash-attn auto, batch 2048 / ubatch 512.
 
-  ## Software Stack
-  - Docker or Podman: required on the host; the container brings ROCm userspace and `llama-server`
-  - `Dockerfile.rocm`: builds llama.cpp from the pinned submodule for `gfx1030`
-  - `llama.cpp-src/`: git submodule used as the source tree for container builds
-  - OpenCode + @ai-sdk/openai-compatible: LLM client
-  - Host GPU driver: Arch / EndeavourOS kernel with `amdgpu` access to `/dev/kfd` and `/dev/dri`
+  ## Breakage taxonomy
+  - llama.cpp update (native package or submodule): flags, defaults, log formats,
+    memory behaviour change; re-run plan and sweep.
+  - ROCm / kernel update: device access, gfx targets, performance.
+  - HuggingFace repo change: file names and quants move; the local lookup in
+    `llamactl/core/gguf.py` must still find the file.
 
-  ## Model: Qwen3.5-9B
-  - Architecture: hybrid SSM/attention (Gated Delta Net) — NOT a pure transformer
-  - No SWA (n_swa=0, is_swa_any=0) — do not use --swa-full
-  - Only 8 of 32 layers have KV cache; KV stays small relative to context size
-  - Thinking mode is always on; needs max_tokens ≥ 1024 for simple tasks, ≥ 8192 for code
-  - Recurrent state cannot be partially cached — prompt cache only helps for exact prefix reuse
-  - Launchers use `--model-url` directly; `LLAMA_CURL=ON` in the container build is required
-  - Repo-standard runtime flags: `--flash-attn on`, `--batch-size 1024`, `--ubatch-size 256`, `--parallel 1`, `--no-warmup`, `-cram 2048`
-
-  ## VRAM Budget (gfx1031, 12 GB card, ~11 GB safety target)
-  Current documented launch profiles:
-  - `Q4_K_M.4_0q.docker-rocm.sh`: ctx=57344, q4_0 KV, ~10.85 GB peak
-  - `Q4_K_M.8_0q.docker-rocm.sh`: ctx=49152, q8_0 KV, ~10.67 GB peak
-  - `UD-Q4_K_XL.4_0q.docker-rocm.sh`: ctx=49152, q4_0 KV, ~10.52 GB peak
-  - `UD-Q4_K_XL.8_0q.docker-rocm.sh`: ctx=45056, q8_0 KV, ~10.66 GB peak
-  q8_0 decodes faster but costs more KV VRAM; q4_0 allows a larger context window.
-
-  ## Decision Logic
-  - Image missing → run `bash build.docker-rocm.sh`
-  - `Dockerfile.rocm` or `llama.cpp-src` changed → run `bash build.docker-rocm.sh --force`
-  - Need longer context → prefer the `*.4_0q.docker-rocm.sh` profiles
-  - Need slightly faster decode → prefer the `*.8_0q.docker-rocm.sh` profiles
-  - Need better quality weights → choose `UD-Q4_K_XL.*`; need lower VRAM pressure → choose `Q4_K_M.*`
-  - Suggesting host-native ROCm / `llama.cpp-hip` as the default workflow → treat as stale for this repo
-  - HuggingFace download inside the container → requires `LLAMA_CURL=ON` and the current `--model-url` path
-
-  ## Conventions
-  - Build script: `build.docker-rocm.sh`
-  - Standard launchers: `<weights>.<kv>.docker-rocm.sh`
-  - ChatML launchers: `chatml.<weights>.docker-rocm.sh`
-  - Docker/Podman scripts bind `0.0.0.0:8080` and auto-detect `podman` or `docker`
-  - Model cache: `~/.cache/huggingface/` and `~/.cache/llama.cpp/` are mounted into the container
-  - Image name: `llama-cpp-gfx1031:latest`
-  - Container runtime auto-detected: $(command -v podman || command -v docker)
+  ## Decision logic
+  - New model → `find MODEL --ctx N` (or `plan` then `sweep` by hand).
+  - MoE model → trade ctx against n_cpu_moe; the smallest n_cpu_moe that fits is best.
+  - Native launch dies at warmup with "device kernel image is invalid" → check the
+    HSA override against the build's gfx targets (`llamactl machine`).
+  - Comparing builds or backends → `llamactl build REF`, then the same command with
+    `--build REF`.
 
 rules:
   proposal:
-    - Keep proposals concise — this is a small ops/infra repo, not a product
-    - Always note which scripts are affected (`build.docker-rocm.sh`, standard `*.docker-rocm.sh`, or `chatml.*.docker-rocm.sh`)
-    - State whether the change affects the host system, the container, or both
+    - Keep proposals concise — this is a small measurement tool, not a product
+    - Name the llamactl subcommands and core modules affected
+    - New capability goes into CLI subcommands that project or measure; no
+      launcher/UI features
   specs:
-    - Use scenario-based verification (run script X, observe log output Y) not unit test language
-    - Each scenario should be reproducible on a fresh Arch/EOS install with the target hardware
-    - Prefer WHEN/THEN scenarios that reference specific log lines or exit codes as evidence
+    - Prefer WHEN/THEN scenarios that can be checked by a unit test with a fake
+      environment
+    - For behaviour that depends on llama.cpp, quote the log line, API field or
+      flag it relies on
   design:
-    - Only create design.md for changes spanning multiple scripts or introducing new Docker patterns
-    - Single-script or single-config changes do not need a design doc
-    - Always note the ROCm version and llama.cpp build number the design was validated against
+    - Only create design.md for changes spanning several modules or adding a new
+      measurement method
+    - Always note the llama.cpp build the design was validated against
   tasks:
-    - Each task should map to a single script or config file change
-    - Include a verification step (run the affected script, check the log)
-    - Date-stamp any task that documents a version-specific workaround
+    - Each task maps to one module or doc change and ends with
+      `python -m pytest -q` and `pyright`
+    - One commit per purpose; each commit passes tests on its own
+skillsScope: project

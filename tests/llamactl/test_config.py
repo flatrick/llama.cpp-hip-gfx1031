@@ -117,7 +117,7 @@ cache_type_k = "f16"
 
 [backends.rocm]
 cache_type_k = "q8_0"
-no_mmap = true
+load_mode = "none"
 
 [presets.cool]
 temp = 0.3
@@ -138,7 +138,7 @@ def test_backend_overrides_preset(tmp_path: Path) -> None:
     # preset set temp and cache_type_k; backend wins on cache_type_k
     assert settings["temp"] == 0.3
     assert settings["cache_type_k"] == "q8_0"
-    assert settings["no_mmap"] is True
+    assert settings["load_mode"] == "none"
 
 
 def test_overrides_win_over_everything(tmp_path: Path) -> None:
@@ -171,7 +171,7 @@ def test_load_global_missing_file_returns_defaults(tmp_path: Path) -> None:
     assert cfg == GlobalConfig()
     assert cfg.default_backend == "rocm"
     assert cfg.port == 8080
-    assert cfg.vram_budget_gb == 11.0
+    assert cfg.reserve_gb == 1.5
     assert cfg.name_prefix == "llamactl"
 
 
@@ -180,7 +180,7 @@ def test_load_global_partial_file_fills_defaults(tmp_path: Path) -> None:
     cfg = load_global(path)
     assert cfg.default_backend == "vulkan"
     assert cfg.port == 8081
-    assert cfg.default_mode == "container"  # untouched default
+    assert cfg.default_mode == "native"  # untouched default
 
 
 def test_load_global_expands_user_paths(tmp_path: Path) -> None:
@@ -201,17 +201,23 @@ def test_load_global_wrong_typed_port_raises(tmp_path: Path) -> None:
         load_global(path)
 
 
-def test_load_global_non_numeric_vram_raises(tmp_path: Path) -> None:
-    path = write(tmp_path, "g.toml", 'vram_budget_gb = "x"\n')
-    with pytest.raises(ConfigError, match="vram_budget_gb"):
+def test_load_global_non_numeric_reserve_raises(tmp_path: Path) -> None:
+    path = write(tmp_path, "g.toml", 'reserve_gb = "x"\n')
+    with pytest.raises(ConfigError, match="reserve_gb"):
         load_global(path)
 
 
-def test_load_global_int_vram_accepted_as_float(tmp_path: Path) -> None:
-    path = write(tmp_path, "g.toml", "vram_budget_gb = 11\n")
+def test_load_global_int_reserve_accepted_as_float(tmp_path: Path) -> None:
+    path = write(tmp_path, "g.toml", "reserve_gb = 2\n")
     cfg = load_global(path)
-    assert cfg.vram_budget_gb == 11.0
-    assert isinstance(cfg.vram_budget_gb, float)
+    assert cfg.reserve_gb == 2.0
+    assert isinstance(cfg.reserve_gb, float)
+
+
+def test_load_global_old_vram_budget_key_explains_replacement(tmp_path: Path) -> None:
+    path = write(tmp_path, "g.toml", "vram_budget_gb = 11.0\n")
+    with pytest.raises(ConfigError, match="reserve_gb"):
+        load_global(path)
 
 
 def test_checked_in_global_config_equals_defaults() -> None:

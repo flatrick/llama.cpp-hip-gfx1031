@@ -1,30 +1,67 @@
 # Project Agent Rules
 
-This repository is worked on through OpenCode with a local llama.cpp server.
+## Purpose
 
-## General behavior
+This repository is a **fit & speed finder** for llama.cpp on one machine: for a
+given model it finds settings that fit (leaving VRAM for other processes), the
+largest usable context, for MoE models the smallest `n_cpu_moe`, and how fast
+the result runs. It is **not** a launcher or dashboard; `run.py` is only a
+convenience to start a found config. Don't add launcher or UI features; new
+capability goes into `llamactl` CLI subcommands that project or measure.
+Plan and progress: `docs/plan-fit-finder.md`.
 
-- Prefer small, targeted changes over broad rewrites.
-- Read nearby files before editing.
-- Preserve existing style, naming, and structure unless explicitly asked to change them.
-- State the plan before making multi-file changes.
-- When uncertain, ask for inspection or propose alternatives instead of inventing APIs.
+## Hardware & Environment
+- **GPU:** AMD RX 6700 XT, 12 GB VRAM, `gfx1031`. Host: Ryzen 5 5600X, 32 GB RAM.
+- **Native llama.cpp (default):** AUR `llama-cpp-rocm-git` in `/usr/bin`
+  (`llama-server`, `llama-bench`, `llama-fit-params`), built for **gfx1031 only**.
+- **Containers (A/B only):** images built from the `llama.cpp-src` submodule or
+  any upstream ref, ROCm images target gfx1030 + `HSA_OVERRIDE_GFX_VERSION=10.3.0`.
+- **Models in use:** Qwen3.6-35B-A3B (MoE, hybrid attention, MTP variant), Qwen4-35B-A3B.
 
-## Editing rules
+## Tools of this repo
+- `python -m llamactl machine`: VRAM now, VRAM holders, budget, tool builds.
+- `python -m llamactl plan MODEL`: instant projection via `llama-fit-params`.
+- `python -m llamactl sweep ctx|moe|fit MODEL [--fill PCT]`: real launches, measured VRAM/GTT/speed (at depth with `--fill`).
+- `python -m llamactl bench MODEL`: llama-bench prefill/generation tok/s at context depths (no MTP).
+- `python -m llamactl find MODEL --ctx N [--fill PCT] [--write]`: plan → confirm with real launches → bench; `--write` stores the winner in the model TOML.
+- `python -m llamactl build REF` / `builds`: other llama.cpp revisions; `--build SPEC` on sweep/find/bench.
+- Every command saves `results/<model>/<UTC>-<kind>.json` with build/GPU evidence.
+- `python run.py --model MODEL`: start a config (native; `--container` for images).
+- Configs: `configs/llamactl.toml` (`reserve_gb`, defaults) and
+  `configs/models/<id>.toml` (keys are llama-server flags).
 
-- Do not add new dependencies unless necessary.
-- Do not rename files or public symbols unless required for the task.
-- Prefer patching existing code over replacing entire files.
-- Keep comments concise and only add them when they clarify intent.
+## Key Parameters
+- **`ctx_size`**: largest VRAM lever after weights (KV cache is pre-allocated). No effect on generation speed by itself.
+- **`n_cpu_moe`**: keeps the expert weights of the first N layers in system RAM. The main lever for MoE models; higher N = less VRAM, lower speed.
+- **`cache_type_k` / `cache_type_v`**: `q8_0` halves KV memory vs `f16` on both ROCm and Vulkan; it is the default in the configs.
+- **`batch_size` / `ubatch_size`**: compute buffer grows with ubatch; 256 keeps prefill peaks in check.
+- **`flash_attn`**: keep `"on"`.
+- **`parallel`**: each slot adds a full KV cache.
+- **`cram`**: CPU RAM prompt cache; no VRAM cost.
+- **`spec_type = "draft-mtp"`**: MTP draft decoding, ~1.7x decode on MTP checkpoints; adds a draft context `llama-fit-params` can't project.
+- **`load_mode`**: replaces the removed `--no-mmap` (`load_mode = "none"`).
 
-## Validation rules
+## Critical Gotchas
+- **`--fit` is silently disabled** by any explicit `n_gpu_layers` other than `-1` and by any `n_cpu_moe`/tensor overrides; it only warns when it fails and never exits non-zero.
+- **`-ngl -1` means auto, not all**; `all` / `-2` / `999` means all layers.
+- **HSA override vs native build:** `HSA_OVERRIDE_GFX_VERSION=10.3.0` on the gfx1031-only native build aborts at warmup with "device kernel image is invalid". `llamactl.core.lifecycle.native_rocm_env` handles this.
+- **Spill is invisible in VRAM**: once allocations spill to GTT, VRAM plateaus while tok/s collapses. Look at GTT and at measured vs projected.
+- **Granted ≠ requested context**: the server can run a smaller context than asked; read `/props`.
+- **Library logs need `--verbosity 4`**: buffer sizes and layer offload lines are trace level.
+- **`--no-warmup`** defers the compute buffer; a large first request can OOM after a clean start.
 
+## Developer Workflow
+- Tests: `python -m pytest -q` (no GPU needed). Types: `pyright` (0 errors expected).
+- Native tools are the default for measuring; a container is for comparing another llama.cpp ref (`build.llama-ref.docker-rocm.sh --ref <tag>`) or Vulkan.
+- Commit one purpose per commit; each commit must pass tests and pyright on its own.
+
+## Validation Rules
 - After making code changes, propose the exact command to validate them.
 - Prefer the smallest relevant validation first.
 - If tests fail, summarize the failure before proposing a fix.
 
-## Safety rules
-
+## Safety Rules
 - Treat shell commands as sensitive.
 - Do not run destructive commands unless explicitly approved.
 - Never run `git commit`, `git push`, or delete files without approval.
+- Launching a model loads the GPU; check `llamactl machine` first and don't start servers while the user is measuring something else.

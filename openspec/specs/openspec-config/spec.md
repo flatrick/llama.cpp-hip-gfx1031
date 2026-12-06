@@ -1,3 +1,5 @@
+# openspec-config Specification
+
 ## Purpose
 
 Defines requirements for the `openspec/config.yaml` file — the AI context document read
@@ -6,64 +8,53 @@ by OpenSpec when generating artifacts for this repository.
 ## Requirements
 
 ### Requirement: Config states repo purpose
-The config SHALL identify the repo as a gfx1031-on-Arch/EndeavourOS compatibility guide,
-not generic personal dotfiles, so AI readers understand the target audience and scope.
+The config SHALL identify the repo as a fit & speed finder for llama.cpp on an
+RX 6700 XT (gfx1031), and SHALL state that it is not a launcher or dashboard.
 
 #### Scenario: AI receives purpose context
 - **WHEN** an AI reads the config context
-- **THEN** it SHALL know the repo targets gfx1031 (RX 6700 XT) specifically on Arch/EOS
-- **AND** it SHALL know the setup breaks frequently due to rolling-release package churn
+- **THEN** it SHALL know the four questions the repo answers (fit with reserve, largest
+  context, smallest `n_cpu_moe`, speed)
+- **AND** it SHALL know `run.py` only starts a found config
 
-### Requirement: Config explains the gfx1031/gfx1030 relationship
-The config SHALL document why gfx1031-specific workarounds exist, so AI readers understand
-the root cause rather than just the symptoms.
+### Requirement: Config describes the llama.cpp builds
+The config SHALL state that the native build is the default for measuring, that it
+targets gfx1031 only and must run without `HSA_OVERRIDE_GFX_VERSION`, and that
+containers (gfx1030 + override, or Vulkan) are for A/B comparisons.
 
-#### Scenario: AI understands the GPU relationship
-- **WHEN** an AI reads the config context
-- **THEN** it SHALL know gfx1031 and gfx1030 share the same ISA but ROCm treats them differently
-- **AND** it SHALL know rocBLAS Tensile is missing gfx1031 as of ROCm 7.2 (date-stamped)
-- **AND** it SHALL know HSA_OVERRIDE=10.3.0 was the historical workaround but is no longer used
+#### Scenario: AI troubleshoots a warmup abort
+- **WHEN** an AI sees "ROCm error: device kernel image is invalid" from a native launch
+- **THEN** it SHALL check the HSA override against the build's gfx targets before anything else
 
-### Requirement: Config contains accurate HSA_OVERRIDE guidance
-The config SHALL correctly state that HSA_OVERRIDE_GFX_VERSION is NOT set in either
-native launcher script, and that UD-Q4_K_XL native is broken regardless of the override.
+### Requirement: Config lists the tools
+The config SHALL list the `llamactl` subcommands (`machine`, `plan`, `sweep`) and
+`run.py`, and SHALL explain that model TOML keys are llama-server flags.
 
-#### Scenario: AI advises on HSA_OVERRIDE
-- **WHEN** an AI is asked to troubleshoot UD-Q4_K_XL on native
-- **THEN** it SHALL NOT suggest adding HSA_OVERRIDE as a fix
-- **AND** it SHALL recommend the docker-rocm launcher instead
+#### Scenario: AI proposes a measurement change
+- **WHEN** an AI proposes a change
+- **THEN** it SHALL place new capability in a llamactl subcommand or core module
 
-### Requirement: Config includes current launcher status
-The config SHALL contain a structured status table showing which launchers work, which are
-broken, and why, so AI readers do not propose changes for non-functional paths.
+### Requirement: Config records facts that shape decisions
+The config SHALL record the llama.cpp behaviours that change how fit is judged:
+`--fit` being disabled by `n_gpu_layers`/`n_cpu_moe`, `-ngl -1` meaning auto, spill to
+GTT, granted vs requested context, and what `llama-fit-params` cannot project.
 
-#### Scenario: AI avoids broken launchers
-- **WHEN** an AI proposes a change affecting launcher scripts
-- **THEN** it SHALL only propose work against launchers marked as working or in-progress
-- **AND** it SHALL note breakage reasons when referencing broken launchers
+#### Scenario: AI judges whether a setting fits
+- **WHEN** an AI interprets sweep results
+- **THEN** it SHALL use GTT, granted context and measured-vs-projected VRAM, not VRAM alone
 
-### Requirement: Config includes breakage taxonomy
-The config SHALL enumerate the categories of things that break this setup (kernel updates,
-ROCm package updates, llama.cpp upstream changes, etc.) so AI readers understand the
-fragility model.
+### Requirement: Config includes breakage taxonomy and decision logic
+The config SHALL enumerate what breaks the setup independently (llama.cpp update,
+ROCm/kernel update, HuggingFace repo change) and SHALL give if-then rules for common
+situations.
 
-#### Scenario: AI understands fragility
-- **WHEN** an AI reads the config context
-- **THEN** it SHALL know that any of: kernel update, ROCm update, llama.cpp update,
-  or HuggingFace repo change can break the setup independently
+#### Scenario: AI applies decision logic for a new model
+- **WHEN** an AI is asked to size a new model
+- **THEN** it SHALL run `plan` first and confirm with `sweep`
 
-### Requirement: Config includes AI decision logic
-The config SHALL provide conditional rules (if X → then Y) that allow an AI to reason
-about hardware/model compatibility, not just recite flat facts.
-
-#### Scenario: AI applies decision logic for model selection
-- **WHEN** an AI is asked about running a new model
-- **THEN** it SHALL check tensor types first
-- **AND** if f16 tensors are present it SHALL recommend docker-rocm over native
-
-### Requirement: Config has rules for specs and design artifact types
-The config rules section SHALL include entries for `specs` and `design` in addition to
-the existing `proposal` and `tasks` entries.
+### Requirement: Config has rules for all artifact types
+The config rules section SHALL include entries for `proposal`, `specs`, `design` and
+`tasks`.
 
 #### Scenario: AI follows design rules
 - **WHEN** an AI creates a design artifact for this repo

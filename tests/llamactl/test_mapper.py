@@ -16,7 +16,12 @@ def test_float_value() -> None:
 
 
 def test_bool_true_emits_bare_flag() -> None:
-    assert to_argv({"no_mmap": True}) == ["--no-mmap"]
+    assert to_argv({"no_mmproj": True}) == ["--no-mmproj"]
+
+
+def test_load_mode_maps_to_kebab_flag() -> None:
+    # replaces the --no-mmap flag that upstream llama.cpp removed
+    assert to_argv({"load_mode": "none"}) == ["--load-mode", "none"]
 
 
 def test_bool_false_omits_flag() -> None:

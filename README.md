@@ -1,378 +1,342 @@
-# Running OpenCode Against a Local llama.cpp Server
+# llama.cpp fit & speed finder (RX 6700 XT)
 
-This repository contains containerized `llama-server` setups for running local
-models on an AMD RX 6700 XT with ROCm or Vulkan, plus helper scripts for VRAM
-planning and stress testing.
+Tools to answer, quickly and with evidence, for a given model on **this** machine:
 
-The setup is centered on a pinned `llama.cpp` submodule, ROCm and Vulkan Docker
-build flows, a unified Python launcher (`run.py`) with per-model config files,
-and a multi-phase stress harness.
+1. **Which settings fit**, leaving a chosen amount of VRAM for other processes
+   (desktop, browser, a second model).
+2. **The largest usable context** without silent clamping or spilling into
+   system RAM.
+3. **For MoE models, how many experts can stay in VRAM** (the smallest
+   `n_cpu_moe`) for a desired context plus that reserve.
+4. **How fast it runs** at those settings.
 
-## Current repository contents
+This repo is **not** the way to run llama.cpp day to day. `run.py` is kept as a
+convenience launcher that reads the same model configs the finder uses, so a
+setting you found can be started with one command.
 
-Top-level files that matter for actually using this repo:
+Plan and progress of the current rework: [`docs/plan-fit-finder.md`](docs/plan-fit-finder.md).
 
-| File | What it does |
-|------|--------------|
-| `Dockerfile.rocm` | Builds a ROCm-based container image with `llama-server` compiled from the pinned `llama.cpp-src` submodule |
-| `Dockerfile.vulkan` | Builds a Vulkan-based container image with `llama-server` compiled from the pinned `llama.cpp-src` submodule |
-| `build.docker-rocm.sh` | Initializes the submodule if needed and builds a named ROCm image from a selected local llama.cpp checkout |
-| `build.docker-vulkan.sh` | Initializes the submodule if needed and builds a named Vulkan image from a selected local llama.cpp checkout |
-| `build.llama-ref.docker-rocm.sh` | Clones an upstream llama.cpp ref into `/tmp` and builds it as a separate ROCm test image without touching the pinned submodule |
-| `build.llama-ref.docker-vulkan.sh` | Clones an upstream llama.cpp ref into `/tmp` and builds it as a separate Vulkan test image without touching the pinned submodule |
-| `run.py` | Unified launcher — select model, backend, and optional overrides; runs `llama-server` via Docker or native binary |
-| `models/` | Per-model JSON configs with backend-specific defaults for context size and KV cache type |
-| `opencode.json` | OpenCode config pointing at `http://127.0.0.1:8080/v1` |
-| `vram_calc.py` | Interactive VRAM estimator that can read GGUF metadata from the local Hugging Face cache |
-| `vram_inspect.py` | Reads `/proc/{pid}/fdinfo` drm fields to show per-process GPU memory; supports watch and delta modes |
-| `stress_test.py` | Thin CLI entrypoint for the multi-phase llama-server stress harness |
-| `stress_harness/` | Reusable Python package with config, server/watchdog, runtime, VRAM, phase, and reporting logic |
-| `tests/stress_harness/` | Lightweight `unittest` coverage for the refactored stress harness |
-| `docs/tuning-guide.md` | Longer notes on tuning llama.cpp parameters |
-| `docs/stress-test-results.md` | Verified stress test results per model/context configuration |
+## Workflow
 
-The `llama.cpp-src` directory is a git submodule currently pinned to commit
-`7cadbfce10fc16032cfb576ca4607cd2dd183bf1`.
-
-## Host environment
-
-This repo was built around:
-
-- EndeavourOS / Arch Linux
-- AMD Ryzen 5 5600X
-- 32 GB RAM
-- AMD RX 6700 XT 12 GB (`gfx1031`)
-
-You do not need host-side ROCm packages for this setup. The container carries its
-own ROCm userspace and compiled `llama-server` binary. You do need:
-
-- `podman` or `docker`
-- access to `/dev/kfd` and `/dev/dri`
-- membership in the host `video` and `render` groups
-
-## Build the image
-
-Build the ROCm container image once:
+The one-shot way:
 
 ```bash
-bash build.docker-rocm.sh
+python -m llamactl machine                              # what the GPU can give right now
+python -m llamactl find qwen3.6-35b-a3b-mtp --ctx 65536 # plan → real launches → bench
+python -m llamactl find qwen3.6-35b-a3b-mtp --ctx 65536 --fill 80 --write   # + store it
+python run.py --model qwen3.6-35b-a3b-mtp               # start it
 ```
 
-Build a different tag from a different local llama.cpp checkout:
+The same steps by hand, when you want to look at each one:
 
 ```bash
-bash build.docker-rocm.sh --image llama-cpp-gfx1031:my-branch --src-dir /path/to/llama.cpp
+python -m llamactl plan  qwen3.6-35b-a3b-mtp            # instant projection (seconds)
+python -m llamactl sweep moe qwen3.6-35b-a3b-mtp \
+       --ctx-size 65536 --values 32 31 30 --fill 80     # confirm with real launches
+python -m llamactl bench qwen3.6-35b-a3b-mtp \
+       --n-cpu-moe 30 31 32                             # speed at context depths
 ```
 
-Force a rebuild after changing `Dockerfile.rocm`:
+`plan` costs seconds and loads nothing; `sweep` costs a model load per setting
+and is the ground truth; `bench` times prefill and generation at chosen depths;
+`find` chains them, starting the real launches next to the projected answer.
+Every one of them saves its result under `results/` (see below).
+
+## Requirements
+
+- **Native llama.cpp** in `PATH`: `llama-server`, `llama-fit-params` and
+  `llama-bench`. On this machine that is the AUR package
+  `llama-cpp-rocm-git`, a gfx1031 ROCm build. `python -m llamactl machine` shows
+  the build and its GPU targets.
+- Python ≥ 3.11 (`tomllib`; developed on 3.14) with `tomlkit`; `pytest` and `pyright` for
+  development.
+- Optional, for A/B tests of other llama.cpp versions or Vulkan: `podman` or
+  `docker`, access to `/dev/kfd` and `/dev/dri`, and the `video`/`render`
+  groups.
+
+Host this was built around: EndeavourOS / Arch, Ryzen 5 5600X, 32 GB RAM,
+RX 6700 XT 12 GB (`gfx1031`).
+
+## Configuration
+
+### Machine: `configs/llamactl.toml`
+
+```toml
+default_backend = "rocm"      # rocm | vulkan
+default_mode = "native"       # native | container (container = A/B builds)
+port = 8080
+reserve_gb = 1.5              # VRAM to leave for other processes
+name_prefix = "llamactl"
+# hf_cache = "~/.cache/huggingface"
+# llama_cache = "~/.cache/llama.cpp"
+```
+
+The budget a model may use is computed live, never assumed:
+
+```
+budget = total VRAM - VRAM in use right now - reserve_gb
+```
+
+Every command takes `--reserve GIB` to change the reserve for one run, or
+`--budget GIB` to use a fixed number instead.
+
+### Models: `configs/models/<id>.toml`
+
+```toml
+name = "Qwen3.6 35B A3B MTP (unsloth)"
+hf = "unsloth/Qwen3.6-35B-A3B-MTP-GGUF:UD-Q5_K_XL"
+
+[settings]                 # applies everywhere
+ctx_size = 262144
+n_cpu_moe = 35
+flash_attn = "on"
+no_mmproj = true
+spec_type = "draft-mtp"
+
+[backends.rocm]            # wins over [settings] on that backend
+cache_type_k = "q8_0"
+cache_type_v = "q8_0"
+load_mode = "none"
+
+[presets.thinking-unrestricted]
+reasoning = "on"
+temp = 0.6
+```
+
+- **Keys are llama-server flags**: `snake_case` becomes `--kebab-case`, `true`
+  is a bare flag, `false` omits it (`cram` → `-cram` and `hf` → `-hf` are the
+  only exceptions). A flag added upstream needs no code change here.
+- Layering: `[settings]` → `[presets.<name>]` → `[backends.<backend>]` →
+  command-line overrides (`--set key=value`).
+- Leave `n_gpu_layers` out (or at `-1`) unless you mean it: any other value, and
+  any `n_cpu_moe`, turns off llama.cpp's own `--fit` memory sizing.
+- The model file is found in the local caches (`llama_cache`, then the Hugging
+  Face hub layout); nothing is downloaded by `plan`. A model must have been
+  fetched once, e.g. by starting it with `run.py`.
+
+## Commands
+
+### `llamactl machine`
+
+VRAM total, used and free; which readable processes hold VRAM; the budget at
+the configured reserve; `llama-server` / `llama-bench` / `llama-fit-params`
+builds and GPU targets; kernel and ROCm version.
+
+### `llamactl plan` — instant projection
 
 ```bash
-bash build.docker-rocm.sh --force
+python -m llamactl plan qwen3.6-35b-a3b-mtp                 # MoE
+python -m llamactl plan MODEL --ctx 65536 131072            # chosen contexts only
+python -m llamactl plan MODEL --cache f16 q8_0              # compare KV types
+python -m llamactl plan MODEL --reserve 2.5 --json plan.json
 ```
 
-Quickly test a newer upstream llama.cpp revision in its own image:
+`plan` asks llama.cpp's own `llama-fit-params` (`-fit off`, about 0.4 s per call,
+no weights loaded) for the per-device memory breakdown (model, context, compute,
+plus host RAM) and bisects against the live budget:
+
+- **MoE**: for each context, the smallest `n_cpu_moe` that fits (0 = all
+  experts on GPU); whether the configured setting fits; the largest context at
+  the configured `n_cpu_moe`.
+- **Dense**: the largest context that fits, per KV cache type.
+
+It ends with a suggested TOML block and the `sweep` command that confirms it.
+
+Memory that `llama-fit-params` cannot see is added as a **printed** margin:
+`+0.75 GiB` for a speculative/MTP draft context (`spec_type`, `model_draft`)
+and `+1.10 GiB` for a vision projector when one sits next to the model and
+`no_mmproj` is not set. `--extra GIB` replaces both.
+
+### `llamactl sweep` — measured fit and speed
 
 ```bash
-bash build.llama-ref.docker-rocm.sh --ref b8586 --image-tag b8586 --force
+# VRAM vs context: fit VRAM = base + rate·ctx/64k on the two smallest contexts,
+# flag points that stop tracking it, print the largest context in budget
+python -m llamactl sweep ctx MODEL --values 16384 32768 65536 131072
+
+# MoE: smallest n_cpu_moe that fits (high → low, stops at the first bad arm)
+python -m llamactl sweep moe MODEL --ctx-size 65536 --values 36 33 30 27 24
+
+# Let llama.cpp's --fit size ctx / layers / MoE split and report what it chose
+python -m llamactl sweep fit MODEL --fit-target 1536 --fit-ctx 32768
 ```
 
-What the build script does today:
+Each arm starts llama-server (native by default, `--mode container` for an
+image), waits for it to load, and records the server's own VRAM and GTT, the
+context the server actually granted (`/props`), the `llama-fit-params`
+projection for comparison, and one request's prefill and generation tok/s plus
+MTP draft acceptance. Then it stops the server.
 
-- auto-initializes `llama.cpp-src` if the submodule is missing
-- chooses `podman` first, then `docker`
-- defaults to the image tag `llama-cpp-gfx1031:latest`
-- can package a different local llama.cpp checkout via `--src-dir`
-- can build a side-by-side upstream test image via `build.llama-ref.docker-rocm.sh`
+Common flags: `--backend`, `--mode`, `--preset`, `--set key=value`,
+`--reserve` / `--budget`, `--no-generate` (memory only), `--prompt-tokens N`,
+`--max-tokens N`, `--load-timeout S`, `--json out.json`, `--no-save`.
 
-Build the Vulkan container image once:
+**`--fill PCT`** then fills PCT% of the granted context (sized with the
+server's `/tokenize`, so it can't overflow) and records, per arm, VRAM, GTT,
+prompt tokens and prefill/generation speed at that depth. GTT growth during
+the fill counts as `spill?`, and fill-time VRAM counts against the budget.
+Filling a 262k context takes many minutes per arm; set `--fill-timeout`.
+
+| Verdict | Meaning |
+|---|---|
+| `ok` | loaded, within budget, reserve still free |
+| `tight` | whole-GPU free VRAM after load is below the reserve |
+| `over` | the server's VRAM exceeds the budget |
+| `spill?` | GTT grew more than 0.25 GiB over the sweep's lowest reading; VRAM plateaus when allocations spill, so VRAM alone can't show it |
+| `clamped` | granted context ≠ requested; excluded from the line fit |
+| `fit-failed` | llama.cpp's `--fit` failed; it only *warns* and carries on |
+| `fail` | did not load; the server log tail is shown |
+
+Guards: it refuses to start if anything already answers on the port (a foreign
+server would be measured instead), and arms run with `--verbosity 4` because
+llama.cpp prints per-device buffer sizes, "offloaded N/M layers" and fit's
+decisions only at trace level. Each row's notes show the weights held in host
+memory (the `ROCm_Host` buffer with `n_cpu_moe`) and the server's own
+projection, which unlike `proj` includes an MTP draft context.
+
+### `llamactl bench` — speed at context depths
 
 ```bash
-bash build.docker-vulkan.sh
+python -m llamactl bench MODEL                          # depths 0 and 32k
+python -m llamactl bench MODEL --depths 0 16384 65536 -r 3
+python -m llamactl bench MODEL --n-cpu-moe 32 34 36     # compare offload in one run
+python -m llamactl bench MODEL --cache f16 q8_0         # compare KV types
 ```
 
-Build a different Vulkan tag from a different local llama.cpp checkout:
+Runs `llama-bench` with the model's placement, KV and batch settings and
+prints prefill (`pp`, `-p` prompt tokens, default 512) and generation (`tg`,
+`-n` tokens, default 128) tok/s after `depth` tokens are already in context,
+then a summary per `n_cpu_moe` × KV × depth. Deep tests prefill to the depth
+first and take a while. It measures speed only: llama-bench sizes its context to
+the test, not to `ctx_size`, and has no speculative decoding, so an MTP
+speed-up shows up in `sweep` (`tg t/s`, `draft`) but not here.
+
+### `llamactl find` — the whole search in one command
 
 ```bash
-bash build.docker-vulkan.sh --image llama-cpp-vulkan:my-branch --src-dir /path/to/llama.cpp
+python -m llamactl find MODEL                     # target = the model's ctx_size
+python -m llamactl find MODEL --ctx 131072 --fill 80
+python -m llamactl find MODEL --ctx 65536 --cache q8_0 --write
 ```
 
-Quickly test a newer upstream llama.cpp revision in its own Vulkan image:
+1. **plan**: `llama-fit-params` picks the candidate against the live budget.
+   MoE: the smallest `n_cpu_moe` for the target context. Dense: the largest
+   context (or the requested one).
+2. **confirm**: real launches start at the candidate and step one setting at a
+   time. MoE: if it measures `ok`, try one fewer CPU layer, up to two steps; if
+   not, add layers until one is `ok`. Dense: step the context down. Only `ok`
+   counts. `tight`, `over`, `spill?`, `clamped` and `fail` all mean keep looking.
+   `--fill PCT` confirms each arm with a nearly full context (slow, safest).
+3. **bench**: llama-bench speed of the winner at depth 0 and 32k (`--depths`,
+   `--no-bench`).
+4. **report**: the winning keys (`ctx_size`, `n_cpu_moe`, and the KV types with
+   `--cache`). `--write` stores them in `configs/models/<id>.toml`, keeping
+   comments, in the section where each key takes effect: `[backends.<backend>]`
+   if it already sets that key, else `[settings]`.
+
+Measured on b13022, Qwen3.6-35B-A3B-MTP at 64k with a 1.5 GiB reserve, in about
+4.5 minutes:
+- plan suggested `n_cpu_moe = 31`;
+- 31 measured 9.30 GiB (`ok`) and 30 measured 9.84 GiB (`over`);
+- bench at 31: 32.5 t/s generation at depth 0, 29.1 t/s at 32k (without MTP;
+  the sweep measured 40.9 t/s with MTP).
+
+### Results
+
+`plan`, `sweep` and `bench` each write
+`results/<model>/<UTC time>-<kind>.json` (`--no-save` to skip). Every file
+records what it was measured on: llama.cpp build and commit, GPU targets,
+kernel, ROCm version and GPU memory in use before the run, plus the resolved
+settings and all rows. Compare files across rebuilds or settings.
+
+## `run.py` — start a config
 
 ```bash
-bash build.llama-ref.docker-vulkan.sh --ref b8495 --image-tag b8495 --force
+python run.py -l                                    # models and presets
+python run.py -l --model MODEL --preset NAME --backend rocm   # resolved settings
+python run.py --model MODEL                         # native, foreground
+python run.py --model MODEL --set n_cpu_moe=34 --ctx-size 131072
+python run.py --model MODEL --container --backend vulkan --dry-run
 ```
 
-## Start the server
+Same settings resolution and flag mapping as the finder. `--backend` and
+`--port` default to `configs/llamactl.toml`. For a native ROCm launch,
+`HSA_OVERRIDE_GFX_VERSION=10.3.0` is set **only** when the build lacks gfx1031
+code: forcing it onto a gfx1031-only build aborts at warmup with
+`ROCm error: device kernel image is invalid`.
 
-All models are launched through the unified `run.py` script. Select a model
-and a backend — settings are loaded from `models/<name>.json` and can be
-overridden on the command line.
-
-### List available models
-
-```bash
-python run.py --list-models
-```
-
-### Common invocations
-
-```bash
-# 9B model — ROCm Docker (f16 KV cache, 128k context, ~10.3 GB)
-python run.py --model qwen3.5-9b --backend rocm-docker
-
-# 9B model — Vulkan Docker (q8_0 KV cache, full 262k context, ~10.3 GB flat)
-python run.py --model qwen3.5-9b --backend vulkan-docker
-
-# 9B model — native Vulkan binary (same settings as vulkan-docker)
-python run.py --model qwen3.5-9b --backend vulkan
-
-# 4B model — Vulkan Docker at full native context
-python run.py --model qwen3.5-4b --backend vulkan-docker
-
-# 2B / 0.8B — ROCm Docker
-python run.py --model qwen3.5-2b --backend rocm-docker
-python run.py --model qwen3.5-0.8b --backend rocm-docker
-```
-
-### Overriding settings at launch time
-
-Any setting from the model config can be overridden on the command line:
-
-```bash
-# Push 9B ROCm context toward the 11 GB ceiling (headless only)
-python run.py --model qwen3.5-9b --backend rocm-docker --ctx-size 147456
-
-# Run 9B Vulkan with f16 KV cache instead of the default q8_0
-python run.py --model qwen3.5-9b --backend vulkan --cache-k f16 --cache-v f16
-
-# Use a side-by-side test image
-python run.py --model qwen3.5-9b --backend rocm-docker --image llama-cpp-gfx1031:b8586
-
-# Different port
-python run.py --model qwen3.5-9b --backend vulkan-docker --port 8081
-```
-
-The `--image` flag is equivalent to the old `ROCM_IMAGE` / `VULKAN_IMAGE`
-environment variables, which are also still honoured if you prefer:
-
-```bash
-ROCM_IMAGE=llama-cpp-gfx1031:b8586 python run.py --model qwen3.5-9b --backend rocm-docker
-```
-
-### Preview without running
-
-```bash
-python run.py --model qwen3.5-9b --backend rocm-docker --dry-run
-```
-
-Both host HuggingFace and llama.cpp caches are mounted into the container
-automatically. The server is exposed on `http://127.0.0.1:8080`.
-
-### Model configs
-
-Per-model defaults live in `models/<name>.json`. Each file has a `defaults`
-section (shared across all backends) and a `backends` section (per-backend
-overrides for ctx_size, cache_k, cache_v, etc.). CLI flags take final
-precedence over both.
-
-The currently configured models are:
-
-| Model ID | HF reference | ROCm ctx | Vulkan ctx |
-|----------|-------------|----------|------------|
-| `qwen3.5-9b` | `unsloth/Qwen3.5-9B-GGUF:UD-Q5_K_XL` | 131,072 (f16) | 262,144 (q8_0) |
-| `qwen3.5-4b` | `unsloth/Qwen3.5-4B-GGUF:UD-Q5_K_XL` | 81,920 (f16) | 262,144 (q8_0) |
-| `qwen3.5-2b` | `unsloth/Qwen3.5-2B-GGUF:UD-Q5_K_XL` | 209,715 (f16) | 262,144 (q8_0) |
-| `qwen3.5-0.8b` | `unsloth/Qwen3.5-0.8B-GGUF:UD-Q5_K_XL` | 230,686 (f16) | 262,144 (q8_0) |
-
-ROCm uses f16 KV cache because the ROCm HIP backend dequantizes quantized KV
-types to float32 internally, causing VRAM to grow with context fill rather than
-staying flat. f16 eliminates that overhead. See `docs/tuning-guide.md` for the
-full explanation.
-
-## Verify the server
-
-Check health:
+Check a running server:
 
 ```bash
 curl -s http://127.0.0.1:8080/health
+curl -s http://127.0.0.1:8080/props | jq .default_generation_settings.n_ctx
 ```
 
-Check the model list:
+## A/B: other llama.cpp versions and Vulkan
+
+The system llama.cpp is the default for every measurement. To compare another
+revision or backend on the same settings, build it once and pass `--build` to
+`sweep`, `find` or `bench`:
 
 ```bash
-curl -s http://127.0.0.1:8080/v1/models | jq .
+python -m llamactl build b13100                         # native, <default_backend>-native
+python -m llamactl build branch:master --target vulkan-native
+python -m llamactl build latest-tag --target rocm-image # container image
+python -m llamactl builds                               # list; `builds rm SPEC --yes`
+python -m llamactl find MODEL --ctx 65536 --build b13100
 ```
 
-Simple chat completion:
+Native builds are static and provide `llama-server`, `llama-bench` and
+`llama-fit-params` from one source (in `state/builds/<sha>/<target>/`), so every
+step of `find` uses the same revision. They need the toolchain on the host
+(`cmake`, `ninja`, `hipcc` and hipBLAS headers for ROCm; `glslc` and Vulkan
+headers for Vulkan). Image builds run the server in a container; `bench` and
+the projection then use the system tools.
+
+The shell scripts build images directly:
 
 ```bash
-curl -s http://127.0.0.1:8080/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "local",
-    "messages": [
-      {"role": "user", "content": "What is 17 * 23? Answer with just the number."}
-    ],
-    "max_tokens": 400
-  }' | jq '{answer: .choices[0].message.content, tps: .timings.predicted_per_second}'
+bash build.docker-rocm.sh                    # image from the pinned llama.cpp-src submodule
+bash build.docker-vulkan.sh
+bash build.docker-rocm.sh --image llama-cpp-gfx1031:my-branch --src-dir /path/to/llama.cpp
+bash build.llama-ref.docker-rocm.sh --ref b13019 --image-tag b13019 --force   # any upstream ref
 ```
 
-## OpenCode configuration
+The ROCm image is built for gfx1030 and runs with `HSA_OVERRIDE_GFX_VERSION=10.3.0`
+(ISA-identical to gfx1031). Pick an image per model with `[images] rocm = "tag"`
+in its TOML, or per run with `--image`. Build gotchas:
+[`docs/building-images.md`](docs/building-images.md). The submodule is pinned at
+`7f6ead10` (about b13019).
 
-The checked-in [`opencode.json`](./opencode.json) points OpenCode at the local
-OpenAI-compatible endpoint:
-
-- base URL: `http://127.0.0.1:8080/v1`
-- API key: dummy placeholder
-
-The model ID in `opencode.json` just needs to match whatever the running
-`llama-server` advertises — it does not have to correspond to a real HuggingFace
-path. Update it to match your preferred model before starting a session.
-
-## Helper scripts
-
-### `build.llama-ref.docker-rocm.sh`
-
-This is the fastest way to compare a newer upstream llama.cpp revision against
-the pinned local submodule. It:
-
-- clones `https://github.com/ggml-org/llama.cpp.git` into a temporary directory under `/tmp`
-- optionally checks out a requested ref such as `b8586`
-- builds that checkout into its own image tag, for example `llama-cpp-gfx1031:b8586`
-- leaves your checked-in `llama.cpp-src` submodule untouched
-
-Example:
+## Development
 
 ```bash
-bash build.llama-ref.docker-rocm.sh --ref b8586 --image-tag b8586 --force
-python run.py --model qwen3.5-4b --backend rocm-docker --image llama-cpp-gfx1031:b8586
+python -m pytest -q      # ~300 tests, < 1 s, no GPU needed
+pyright                  # 0 errors expected
 ```
 
-### `build.llama-ref.docker-vulkan.sh`
+| Path | Contents |
+|---|---|
+| `llamactl/core/config.py` | TOML config loading and settings layering |
+| `llamactl/core/mapper.py` | settings → llama-server argv |
+| `llamactl/core/gguf.py` | local model lookup, GGUF header facts |
+| `llamactl/core/project.py` | `llama-fit-params` projection and searches |
+| `llamactl/core/machine.py` | GPU memory, VRAM holders, tool info, budget |
+| `llamactl/core/sweep.py` | measured sweeps (launch, wait, measure, stop) |
+| `llamactl/core/bench.py` | llama-bench wrapper (speed at depths) |
+| `llamactl/core/find.py` | candidate search used by `find` |
+| `llamactl/core/results.py` | `results/` store with evidence |
+| `llamactl/core/lifecycle.py`, `runtime.py`, `monitor.py` | launching native/container servers, fdinfo VRAM |
+| `llamactl/core/builds.py`, `registry.py` | native and image builds of other revisions, and their registry (A/B) |
+| `llamactl/*_cli.py` | the `machine`, `plan`, `bench`, `sweep`, `find`, `build(s)` subcommands |
+| `run.py` | convenience launcher |
+| `configs/` | machine and model configs |
+| `opencode.json` | a client config pointing OpenCode at `http://127.0.0.1:8080/v1` |
 
-This is the Vulkan equivalent of the ROCm helper above. It:
+## Docs
 
-- clones `https://github.com/ggml-org/llama.cpp.git` into a temporary directory under `/tmp`
-- optionally checks out a requested ref such as `b8495`
-- builds that checkout into its own image tag, for example `llama-cpp-vulkan:b8495`
-- leaves your checked-in `llama.cpp-src` submodule untouched
-
-Example:
-
-```bash
-bash build.llama-ref.docker-vulkan.sh --ref b8495 --image-tag b8495 --force
-python run.py --model qwen3.5-2b --backend vulkan-docker --image llama-cpp-vulkan:b8495
-```
-
-### `vram_inspect.py`
-
-Reads `/proc/{pid}/fdinfo` for a running llama-server and prints all GPU memory
-fields (`drm-memory-vram`, `drm-memory-gtt`, `drm-memory-cpu`, `drm-shared-*`)
-in a clean table. Deduplicates by `drm-client-id` so shared BOs are not
-double-counted.
-
-```bash
-# one snapshot (auto-detects llama-server by port 8080)
-python vram_inspect.py
-
-# refresh every 2 seconds — watch VRAM live while sending requests
-python vram_inspect.py --watch
-
-# take a baseline, press Enter after running a request, see exact delta
-python vram_inspect.py --delta
-
-# target a specific pid or port
-python vram_inspect.py --pid 12345
-python vram_inspect.py --port 8081
-```
-
-The `--delta` mode is the most useful for investigating why ROCm VRAM grows with
-context: take a baseline snapshot, send a large-context request, press Enter,
-and the delta table shows exactly which memory categories (VRAM, GTT, CPU,
-shared) changed and by how much.
-
-### `vram_calc.py`
-
-Interactive VRAM calculator for llama.cpp inference. It can:
-
-- read GGUF metadata from a local file or from the Hugging Face cache
-- detect hybrid models where KV-cached attention layers are fewer than total blocks
-- estimate total VRAM from model size, cache type, ctx-size, and batch-size
-- print quick what-if tables for context size and cache precision
-
-Run it with:
-
-```bash
-python vram_calc.py
-```
-
-### `stress_test.py`
-
-`stress_test.py` is now a thin entrypoint over the internal `stress_harness/`
-package. The harness:
-
-- auto-detects the running server's actual context size from `/slots` or `/props`
-- resolves the active container from the API port and tracks VRAM per-process
-  through container PIDs (Docker/Podman) or by port-matched local PID (native
-  llama-server), falling back to system-wide only if neither is found
-- uses a request watchdog driven by `/slots`, container liveness, and container logs
-- runs five phases: ramp, sustained load, cold-start, defrag stress, and boundary checks
-- warns when observed VRAM crosses the 11 GB safety target
-
-Run it against the running server with:
-
-```bash
-python stress_test.py
-```
-
-Force a specific context size instead of auto-detecting it from the server:
-
-```bash
-CTX_SIZE=32768 python stress_test.py
-```
-
-Reduce round counts for large-context testing where each round takes many minutes:
-
-```bash
-QUICK=1 CTX_SIZE=250000 python stress_test.py
-```
-
-`QUICK=1` sets `SUSTAINED_ROUNDS=3`, `COLD_ROUNDS=1`, `DEFRAG_CYCLES=1`.
-Individual env vars still override: `QUICK=1 COLD_ROUNDS=2` gives cold_rounds=2.
-
-Useful overrides while investigating slow backends:
-
-```bash
-REQUEST_TIMEOUT=3600 STALL_TIMEOUT=300 COLD_ROUNDS=3 python stress_test.py
-```
-
-## Why the Docker image targets `gfx1030`
-
-The RX 6700 XT reports as `gfx1031`, but this setup intentionally compiles
-`llama.cpp` for `gfx1030` and sets:
-
-```bash
-HSA_OVERRIDE_GFX_VERSION=10.3.0
-```
-
-That is baked into `Dockerfile.rocm`, not passed at runtime. The reason is the same
-as before: rocBLAS support for `gfx1031` is unreliable here, while the `gfx1030`
-path works cleanly for this card in practice.
-
-Today the Dockerfile builds `llama-server` with:
-
-```bash
--DGGML_HIP=ON
--DAMDGPU_TARGETS="gfx1030"
--DLLAMA_CURL=ON
--DLLAMA_BUILD_BORINGSSL=ON
-```
-
-## More tuning notes
-
-For longer explanations of the llama.cpp flags used here, see:
-
-- [`docs/tuning-guide.md`](./docs/tuning-guide.md)
-
-That guide is still Qwen/RX 6700 XT oriented, but it is a better place than this
-README for VRAM formulas, cache trade-offs, and prompt-processing tuning.
+- [`docs/tuning-guide.md`](docs/tuning-guide.md): what each parameter does to
+  VRAM, speed and quality on this card.
+- [`docs/DEBUG.md`](docs/DEBUG.md): tracing where ROCm VRAM goes.
+- [`docs/building-images.md`](docs/building-images.md): container build notes.
+- [`docs/plan-fit-finder.md`](docs/plan-fit-finder.md): the current rework.

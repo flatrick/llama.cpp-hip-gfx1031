@@ -1,20 +1,24 @@
 # Using :latest to stay on current ROCm releases automatically.
 # Risk: a future ROCm update could break the build or runtime behaviour.
-# If that happens, pin to a specific tag (e.g. rocm/dev-ubuntu-24.04:7.2-complete)
-# and investigate before updating.
-FROM rocm/dev-ubuntu-24.04:latest
+# If that happens, pin to a specific tag of rocm/dev-ubuntu-26.04 and
+# investigate before updating.
+FROM rocm/dev-ubuntu-26.04:latest
 
-# gfx1031 (RX 6700 XT): rocBLAS ships broken gfx1031 kernel binaries.
-# gfx1030 (RX 6800/6900 XT) kernels are ISA-identical and work correctly.
-# HSA_OVERRIDE_GFX_VERSION makes the HIP runtime present the GPU as gfx1030,
-# so we only need to compile for gfx1030. Setting it here ensures it is always
-# active regardless of how the container is launched.
+# gfx1031 (RX 6700 XT) and gfx1030 are ISA-identical. The image compiles for
+# gfx1030 and HSA_OVERRIDE_GFX_VERSION makes the HIP runtime present the GPU as
+# gfx1030, so one target serves both. Set here so it is active however the
+# container is launched.
 ENV HSA_OVERRIDE_GFX_VERSION=10.3.0
 # Explicitly select GPU 0 to avoid ambiguity on multi-GPU systems.
 ENV HIP_VISIBLE_DEVICES=0
 
+# The base image already provides ROCm's hipBLAS/rocBLAS (headers, libraries,
+# CMake configs and gfx103x kernels) under /opt/rocm. Do NOT install Ubuntu's
+# libhipblas-dev: it pulls Ubuntu's own HIP headers into /usr/include/hip, which
+# shadow ROCm's and break every HIP compile ("undeclared identifier
+# '__ocml_exp10_f32'" in amd_hip_bf16.h).
 RUN apt-get update && apt-get install -y \
-    cmake ninja-build g++ hipblas-dev libcurl4-openssl-dev git \
+    cmake ninja-build g++ libcurl4-openssl-dev git \
     && rm -rf /var/lib/apt/lists/*
 
 # Source is cloned on the host by the launcher script and copied in here,
@@ -28,7 +32,6 @@ RUN cmake -S . -B build -G Ninja \
     -DAMDGPU_TARGETS="gfx1030" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_PREFIX_PATH=/opt/rocm \
-    -DLLAMA_CURL=ON \
     -DLLAMA_BUILD_BORINGSSL=ON \
     && cmake --build build --target llama-server -j$(nproc)
 

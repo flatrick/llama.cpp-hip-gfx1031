@@ -1,0 +1,220 @@
+"""`llamactl find` — projection → real launches → speed, in one go.
+
+1. plan: llama-fit-params picks a candidate (MoE: smallest n_cpu_moe for the
+   target context; dense: largest context) against the live budget.
+2. confirm: real launches step from the candidate until the best setting that
+   measures `ok` (optionally after `--fill`).
+3. bench: llama-bench speed of the winner at context depths.
+4. report the winning keys; `--write` stores them in the model's TOML.
+"""
+from __future__ import annotations
+
+import argparse
+import shutil
+import sys
+from pathlib import Path
+from typing import Any
+
+from llamactl.bench_cli import default_depths, summary
+from llamactl.cli_common import (
+    CliError,
+    add_budget_args,
+    add_model_args,
+    build_tools,
+    live_budget,
+    load_model_context,
+    local_model,
+    make_projector,
+)
+from llamactl.core import bench as bn
+from llamactl.core import find as fd
+from llamactl.core import results as results_store
+from llamactl.core import sweep as sw
+from llamactl.core.config_edit import load_doc, save_doc, set_value, value_to_literal
+from llamactl.core.project import ProjectionError, max_ctx, min_n_cpu_moe
+from llamactl.plan_cli import projection_margin
+from llamactl.sweep_cli import HEADER, format_row
+
+
+def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
+    p = sub.add_parser("find", help="plan → confirm with real launches → bench; --write saves it")
+    add_model_args(p)
+    add_budget_args(p)
+    p.add_argument("--ctx", type=int, metavar="N",
+                   help="target context (default: the model's ctx_size, else trained ctx)")
+    p.add_argument("--cache", metavar="TYPE", help="KV cache type for K and V, e.g. q8_0")
+    p.add_argument("--fill", type=float, metavar="PCT",
+                   help="confirm each arm after filling PCT%% of the context (slow, safest)")
+    p.add_argument("--extra", type=float, metavar="GIB",
+                   help="projection margin override (see `plan`)")
+    p.add_argument("--no-bench", action="store_true", help="skip the llama-bench step")
+    p.add_argument("--depths", type=int, nargs="+", metavar="N", help="bench depths")
+    p.add_argument("--write", action="store_true",
+                   help="write the winning settings into configs/models/<id>.toml")
+    p.add_argument("--mode", choices=["container", "native"], help="default: llamactl.toml")
+    p.add_argument("--image", help="container image override")
+    p.add_argument("--binary", help="native llama-server path (default: PATH)")
+    p.add_argument("--build", metavar="SPEC",
+                   help="use a registered build (tag, sha prefix or ref; see `llamactl builds`)")
+    p.add_argument("--load-timeout", type=float, default=900.0, metavar="S")
+    p.add_argument("--no-save", action="store_true", help="don't write results/")
+    p.set_defaults(repo_root=repo_root, func=run)
+
+
+def write_settings(path: Path, backends: dict[str, dict[str, Any]], backend: str,
+                   values: dict[str, Any]) -> list[str]:
+    """Store values in the model TOML (comments preserved); returns 'section.key = v'."""
+    doc = load_doc(path)
+    written = []
+    for key, value in values.items():
+        section = fd.target_section(backends, backend, key)
+        lit = value_to_literal(value)
+        set_value(doc, section, key, lit)
+        written.append(f"[{section}] {key} = {lit}")
+    save_doc(path, doc)
+    return written
+
+
+def run(args: argparse.Namespace) -> int:
+    ctx = load_model_context(args, args.repo_root)
+    facts = local_model(ctx)
+    budget = live_budget(args, ctx.global_cfg)
+    mode = args.mode or ctx.global_cfg.default_mode
+    image, binary, fit_bin, bench_bin = args.image, args.binary, None, shutil.which("llama-bench")
+    build_label = None
+    if args.build:
+        bt = build_tools(args.repo_root, args.build)
+        mode, image, binary, fit_bin, bench_bin = bt.mode, bt.image, bt.server, bt.fit_params, bt.bench
+        build_label = bt.label
+    proj = make_projector(ctx, facts, binary=fit_bin)
+    base = dict(ctx.settings)
+    if args.cache:
+        base["cache_type_k"] = base["cache_type_v"] = args.cache
+    extra, notes = ((args.extra, [f"+{args.extra:.2f} GiB (--extra)"])
+                    if args.extra is not None else projection_margin(base, facts.path))
+    usable_mib = (budget.gib - extra) * 1024
+    target = args.ctx or base.get("ctx_size") or facts.ctx_train or 32768
+
+    print(f"{ctx.model.id} · {facts.name} · {'MoE' if facts.is_moe else 'dense'} · "
+          f"{ctx.backend}/{mode}")
+    print(budget.describe())
+    if build_label:
+        print(f"using registered build {build_label}")
+    for n in notes:
+        print(f"  projection margin {n}")
+
+    # 1. projection
+    n0 = c0 = 0
+    try:
+        if facts.is_moe:
+            r = min_n_cpu_moe(proj, {**base, "ctx_size": target}, usable_mib, facts.block_count)
+            if r is None:
+                raise CliError(f"ctx {target} does not fit even with all experts on CPU; "
+                               "lower --ctx or --reserve")
+            n0 = r[0]
+            print(f"\n1. plan: ctx {target} → n_cpu_moe {n0} projected "
+                  f"({r[1].gpu_self_gib + extra:.2f} GiB with margin)")
+        else:
+            fits_at = max_ctx(proj, base, usable_mib, ctx_cap=facts.ctx_train or target)
+            if fits_at is None:
+                raise CliError("does not fit even at 4096 context")
+            c0 = min(target, fits_at[0]) if args.ctx else fits_at[0]
+            if args.ctx and args.ctx > fits_at[0]:
+                print(f"\nrequested ctx {args.ctx} is projected not to fit; "
+                      f"largest is {fits_at[0]}")
+            print(f"\n1. plan: largest projected context {fits_at[0]} → start at {c0}")
+    except ProjectionError as exc:
+        raise CliError(f"llama-fit-params failed: {exc}") from exc
+
+    # 2. confirm with real launches
+    try:
+        env = sw.make_env(global_cfg=ctx.global_cfg, model=ctx.model, backend=ctx.backend,
+                          mode=mode, state_dir=args.repo_root / "state", image=image,
+                          binary=binary)
+    except sw.SweepError as exc:
+        raise CliError(str(exc)) from exc
+    opts = sw.SweepOptions(budget_gib=budget.gib, min_free_gib=budget.reserve_gib,
+                           load_timeout_s=args.load_timeout, fill_pct=args.fill)
+    measured: list[sw.ArmResult] = []
+    estimate = sw.projection_estimator(proj)
+
+    def verify(label: str, overrides: dict[str, Any]) -> sw.ArmResult:
+        [r] = sw.run_arms(env, base, [sw.Arm(label, overrides)], ctx.global_cfg.port, opts,
+                          estimate=estimate)
+        measured.append(r)
+        sw.classify_all(measured, opts)  # spill compares GTT across all arms so far
+        print(format_row(r), flush=True)
+        return r
+
+    print(f"\n2. confirm with real launches{' (fill ' + str(args.fill) + '%)' if args.fill else ''}:")
+    print(HEADER)
+    try:
+        if facts.is_moe:
+            res = fd.search_moe(n0, facts.block_count, verify, ctx=target)
+            keys: tuple[str, ...] = ("ctx_size", "n_cpu_moe")
+        else:
+            res = fd.search_dense(c0, verify)
+            keys = ("ctx_size",)
+    except sw.SweepError as exc:
+        raise CliError(str(exc)) from exc
+    if args.cache:
+        keys += ("cache_type_k", "cache_type_v")
+
+    payload: dict[str, Any] = {"backend": ctx.backend, "mode": mode, "build": build_label,
+                               "target_ctx": target,
+                               "budget_gib": budget.gib, "reserve_gib": budget.reserve_gib,
+                               "margin_gib": extra, "fill_pct": args.fill, "settings": base,
+                               "arms": measured, "winner": None, "bench": []}
+    if res.winner is None:
+        print("\nno setting measured ok; try a smaller --ctx, a lower --reserve, or "
+              "`llamactl sweep` by hand")
+        _save(args, ctx.model.id, payload, budget)
+        return 1
+    win = res.winner
+    winner = fd.winner_settings(win, keys)
+    payload["winner"] = winner
+
+    # 3. speed
+    rows: list[bn.BenchRow] = []
+    exe = bench_bin
+    if not args.no_bench and exe and mode == "native":
+        wset = {**base, **winner}
+        depths = args.depths or default_depths(wset, 512, 128, facts.ctx_train)
+        argv = bn.bench_argv(wset, depths=depths, n_prompt=512, n_gen=128, reps=2,
+                             n_layers=facts.block_count)
+        print(f"\n3. speed (llama-bench, depths {', '.join(map(str, depths))}):")
+        try:
+            rows = list(bn.run_bench(exe, str(facts.path), argv, backend=ctx.backend))
+            for line in summary(rows):
+                print(line)
+        except bn.BenchError as exc:
+            print(f"bench failed: {exc}", file=sys.stderr)
+        payload["bench"] = rows
+    elif not args.no_bench:
+        print("\n3. speed: skipped (needs native mode and a llama-bench from the same build)")
+
+    # 4. report / write
+    print(f"\nresult for {ctx.model.id}:")
+    for k, v in winner.items():
+        print(f"  {k} = {value_to_literal(v)}")
+    print(f"  measured {win.vram_gib or 0:.2f} GiB VRAM, {win.gpu_free_gib or 0:.2f} GiB GPU free "
+          f"after load, tg {win.gen_tps or 0:.1f} t/s"
+          + (f", {win.fill_tg_tps or 0:.1f} t/s at {win.fill_tokens} tokens"
+             if win.fill_tokens else ""))
+    if not args.fill:
+        print("  (confirmed after load only; add --fill 80 to confirm with a nearly full context)")
+    if args.write:
+        for line in write_settings(ctx.model.path, ctx.model.backends, ctx.backend, winner):
+            print(f"  wrote {line}")
+    else:
+        print("  add --write to store this in the model config")
+    _save(args, ctx.model.id, payload, budget)
+    return 0
+
+
+def _save(args: argparse.Namespace, model_id: str, payload: dict[str, Any], budget: Any) -> None:
+    if args.no_save:
+        return
+    path = results_store.save(args.repo_root / "results", model_id, "find", payload,
+                              evidence_fn=lambda: results_store.evidence(budget.gpu))
+    print(f"saved {path.relative_to(args.repo_root)}")

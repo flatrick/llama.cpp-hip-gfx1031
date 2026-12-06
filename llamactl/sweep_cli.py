@@ -1,0 +1,262 @@
+"""`llamactl sweep {ctx,moe,fit}` — measured fit/speed sweeps from the command line.
+
+Each arm launches llama-server with the model's resolved settings plus the
+arm's override, waits for it to load, records VRAM/GTT, granted context and
+one request's speed, then stops it. See llamactl/core/sweep.py for the method.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from llamactl.cli_common import (
+    CliError,
+    add_budget_args,
+    add_model_args,
+    build_tools,
+    live_budget,
+    load_model_context,
+    local_model,
+    make_projector,
+)
+from llamactl.core import results as results_store
+from llamactl.core import sweep as sw
+from llamactl.core.project import Projector
+
+
+def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
+    sp = sub.add_parser("sweep", help="Measure which settings fit and how fast they run")
+    kinds = sp.add_subparsers(dest="sweep_kind", required=True)
+
+    def common(p: argparse.ArgumentParser) -> None:
+        add_model_args(p)
+        add_budget_args(p)
+        p.add_argument("--mode", choices=["container", "native"],
+                       help="default: llamactl.toml")
+        p.add_argument("--image", help="container image override")
+        p.add_argument("--binary", help="native llama-server path (default: PATH)")
+        p.add_argument("--build", metavar="SPEC",
+                       help="use a registered build (tag, sha prefix or ref; see `llamactl builds`)")
+        p.add_argument("--max-tokens", type=int, default=160)
+        p.add_argument("--prompt-tokens", type=int, default=2048,
+                       help="approx. prompt length for the prefill sample (default: 2048)")
+        p.add_argument("--no-generate", action="store_true",
+                       help="measure memory only, skip the speed sample")
+        p.add_argument("--load-timeout", type=float, default=900.0, metavar="S")
+        p.add_argument("--fill", type=float, metavar="PCT",
+                       help="after load, fill PCT%% of the granted context and re-measure "
+                            "VRAM/GTT and speed at that depth (slow for big contexts)")
+        p.add_argument("--fill-timeout", type=float, default=3600.0, metavar="S")
+        p.add_argument("--json", type=Path, metavar="PATH", help="also write results as JSON")
+        p.add_argument("--no-save", action="store_true", help="don't write results/")
+        p.set_defaults(repo_root=repo_root, func=run)
+
+    ctx = kinds.add_parser("ctx", help="VRAM vs context size; largest context inside the budget")
+    common(ctx)
+    ctx.add_argument("--values", type=int, nargs="+",
+                     default=[16384, 32768, 65536, 131072], help="context sizes to try")
+
+    moe = kinds.add_parser("moe", help="smallest n_cpu_moe that fits the budget")
+    common(moe)
+    moe.add_argument("--values", type=int, nargs="+", default=[36, 33, 30, 27, 24, 20],
+                     help="n_cpu_moe values to try (run high to low)")
+    moe.add_argument("--ctx-size", type=int, help="fixed context (default: model's)")
+    moe.add_argument("--floor", action="store_true",
+                     help="also measure --cpu-moe (all experts on CPU) first")
+    moe.add_argument("--keep-going", action="store_true",
+                     help="don't stop at the first arm that is over budget / spills")
+
+    fit = kinds.add_parser("fit", help="let upstream --fit size ctx/layers/MoE; report its choice")
+    common(fit)
+    fit.add_argument("--fit-target", type=int, default=1024, metavar="MIB",
+                     help="VRAM to leave free per device (default: 1024)")
+    fit.add_argument("--fit-ctx", type=int, default=4096, metavar="N",
+                     help="never reduce context below this (default: 4096)")
+
+
+# ── Output ────────────────────────────────────────────────────────────────────
+
+def _f(v: float | None, fmt: str, dash: str = "-") -> str:
+    return dash if v is None else format(v, fmt)
+
+
+HEADER = (f"{'arm':>12}{'ctx':>9}{'load s':>8}{'VRAM':>7}{'GTT':>6}{'proj':>7}"
+          f"{'free':>6}{'pp t/s':>8}{'tg t/s':>8}{'draft':>9}  verdict")
+
+
+def format_row(r: sw.ArmResult) -> str:
+    ctx = r.granted_ctx if r.granted_ctx is not None else r.requested_ctx
+    cells = (f"{r.label:>12}{_f(ctx, 'd') if ctx else '-':>9}{_f(r.load_s, '.0f'):>8}"
+             f"{_f(r.vram_gib, '.2f'):>7}{_f(r.gtt_gib, '.2f'):>6}{_f(r.estimate_gib, '.2f'):>7}"
+             f"{_f(r.gpu_free_gib, '.2f'):>6}{_f(r.prompt_tps, '.0f'):>8}"
+             f"{_f(r.gen_tps, '.1f'):>8}{r.draft or '-':>9}  {r.verdict}")
+    notes = []
+    if r.clamped:
+        notes.append(f"asked {r.requested_ctx}, got {r.granted_ctx}")
+    if r.facts.server_projected_mib is not None:
+        notes.append(f"server projected {r.facts.server_projected_mib / 1024:.2f} GiB")
+    cpu = r.facts.cpu_model_mib()
+    if cpu > 0:
+        notes.append(f"{cpu / 1024:.2f} GiB weights on CPU")
+    if r.facts.offloaded:
+        n, total = r.facts.offloaded
+        if n < total:
+            notes.append(f"only {n}/{total} layers on GPU")
+    if r.facts.fit_failure:
+        notes.append(f"fit warning: {r.facts.fit_failure}")
+    if notes:
+        cells += "  (" + "; ".join(notes) + ")"
+    if r.fill_tokens is not None or r.fill_error:
+        if r.fill_error:
+            cells += f"\n{'':>12} fill: {r.fill_error}"
+        else:
+            grow = ("" if r.fill_vram_gib is None or r.vram_gib is None
+                    else f" ({r.fill_vram_gib - r.vram_gib:+.2f})")
+            cells += (f"\n{'':>12} at {r.fill_tokens} tokens: VRAM "
+                      f"{_f(r.fill_vram_gib, '.2f')}{grow} GTT {_f(r.fill_gtt_gib, '.2f')} · "
+                      f"pp {_f(r.fill_pp_tps, '.0f')} t/s · tg {_f(r.fill_tg_tps, '.1f')} t/s")
+    if r.error:
+        cells += "\n" + "\n".join("             | " + ln for ln in r.error.splitlines())
+    return cells
+
+
+def _print_ctx_summary(results: list[sw.ArmResult], budget: float) -> None:
+    line = sw.fit_line(sw.line_points(results))
+    if line is None:
+        print("\nneed two honoured (not clamped, loaded) contexts to fit a line")
+        return
+    print(f"\nfitted on the two smallest contexts:  "
+          f"VRAM(ctx) = {line.base_gib:.3f} + {line.rate_gib_per_64k:.3f} * (ctx / 65536) GiB")
+    print(f"{'ctx':>9}{'measured':>10}{'predicted':>11}{'shortfall':>11}  note")
+    for ctx, measured in sorted(sw.line_points(results)):
+        pred = line.predict(ctx)
+        short = pred - measured
+        note = ("tracking" if abs(short) < sw.LINE_TOLERANCE_GIB
+                else "stopped tracking the line — suspect spill / clamp")
+        print(f"{ctx:>9}{measured:>10.3f}{pred:>11.3f}{short:>+11.3f}  {note}")
+    best = line.max_ctx(budget)
+    if best is not None:
+        print(f"\nlargest context inside {budget:.2f} GiB (by the line): {best}")
+        print("  only trust this inside the measured range; confirm with one more arm at "
+              "that value. VRAM free on the GPU varies with the desktop.")
+
+
+def _print_moe_summary(results: list[sw.ArmResult], model_id: str) -> None:
+    best = sw.best_moe(results)
+    if best is None:
+        print("\nno n_cpu_moe arm was ok; try larger values or a smaller context")
+        return
+    print(f"\nsmallest n_cpu_moe inside budget: {best.label}  "
+          f"({_f(best.vram_gib, '.2f')} GiB VRAM, {_f(best.gen_tps, '.1f')} tok/s)")
+    print(f"persist it in configs/models/{model_id}.toml [settings]:")
+    print(f"  n_cpu_moe = {best.label}")
+    if best.requested_ctx:
+        print(f"  ctx_size = {best.requested_ctx}")
+
+
+def _print_fit_summary(results: list[sw.ArmResult], model_id: str, fit_target: int) -> None:
+    if not results:
+        return
+    r = results[0]
+    if not r.ok:
+        return
+    print("\nwhat --fit chose:")
+    print(f"  context:      {r.granted_ctx if r.granted_ctx is not None else 'unknown'}")
+    if r.facts.fit_ctx_reduced:
+        print(f"                (reduced from {r.facts.fit_ctx_reduced[0]})")
+    if r.facts.offloaded:
+        print(f"  GPU layers:   {r.facts.offloaded[0]}/{r.facts.offloaded[1]}")
+    print(f"  weights CPU:  {r.facts.cpu_model_mib() / 1024:.2f} GiB")
+    if r.facts.fit_failure:
+        print(f"  WARNING: fit failed and llama.cpp continued anyway: {r.facts.fit_failure}")
+        return
+    print(f"to keep fit sizing, in configs/models/{model_id}.toml remove ctx_size / "
+          "n_gpu_layers / n_cpu_moe and set:")
+    print(f'  fit = "on"\n  fit_target = {fit_target}')
+    if r.granted_ctx:
+        print(f"or pin what it picked:  ctx_size = {r.granted_ctx}  (and measure with "
+              "`llamactl sweep moe` for the MoE split)")
+
+
+# ── Entry ─────────────────────────────────────────────────────────────────────
+
+def run(args: argparse.Namespace) -> int:
+    ctx = load_model_context(args, args.repo_root)
+    model, backend, base, global_cfg = ctx.model, ctx.backend, ctx.settings, ctx.global_cfg
+    mode = args.mode or global_cfg.default_mode
+    image, binary, fit_bin = args.image, args.binary, None
+    if args.build:
+        bt = build_tools(args.repo_root, args.build)
+        mode, image, binary, fit_bin = bt.mode, bt.image, bt.server, bt.fit_params
+        print(f"using registered build {bt.label}")
+    # Budget is fixed before the first launch (no server of ours running yet).
+    budget = live_budget(args, global_cfg)
+    opts = sw.SweepOptions(
+        budget_gib=budget.gib, min_free_gib=budget.reserve_gib, max_tokens=args.max_tokens,
+        prompt_tokens=args.prompt_tokens, generate=not args.no_generate,
+        load_timeout_s=args.load_timeout, fill_pct=args.fill, fill_timeout_s=args.fill_timeout,
+    )
+    if args.fill is not None and not 0 < args.fill <= 98:
+        raise CliError("--fill must be between 0 and 98 (percent of the granted context)")
+
+    stop_when = lambda r: False  # noqa: E731
+    if args.sweep_kind == "ctx":
+        arms = sw.ctx_arms(args.values)
+    elif args.sweep_kind == "moe":
+        arms = sw.moe_arms(args.values, args.ctx_size, args.floor)
+        if not args.keep_going:
+            stop_when = sw.moe_should_stop
+    else:
+        arms = [sw.fit_arm(args.fit_target, args.fit_ctx)]
+
+    projector: Projector | None
+    try:
+        projector = make_projector(ctx, local_model(ctx), binary=fit_bin)
+    except CliError as exc:
+        projector = None
+        print(f"(no projection column: {exc})", file=sys.stderr)
+
+    try:
+        env = sw.make_env(global_cfg=global_cfg, model=model, backend=backend, mode=mode,
+                          state_dir=args.repo_root / "state", image=image,
+                          binary=binary)
+    except sw.SweepError as exc:
+        raise CliError(str(exc)) from exc
+
+    print(f"{model.id} · {backend}/{mode} · {budget.describe()}")
+    print("VRAM/GTT = this server's own allocation; proj = llama-fit-params projection "
+          "(excludes MTP/mmproj); free = whole GPU after load\n")
+    print(HEADER)
+
+    try:
+        results = sw.run_arms(env, base, arms, global_cfg.port, opts,
+                              estimate=sw.projection_estimator(projector),
+                              on_result=lambda r: print(format_row(r), flush=True),
+                              stop_when=stop_when)
+    except sw.SweepError as exc:
+        raise CliError(str(exc)) from exc
+    except KeyboardInterrupt:
+        print("\ninterrupted (the current arm's server was stopped)", file=sys.stderr)
+        return 130
+
+    if args.sweep_kind == "ctx":
+        _print_ctx_summary(results, budget.gib)
+    elif args.sweep_kind == "moe":
+        _print_moe_summary(results, model.id)
+    else:
+        _print_fit_summary(results, model.id, args.fit_target)
+
+    meta = {"model": model.id, "backend": backend, "mode": mode, "kind": args.sweep_kind,
+            "budget_gib": budget.gib, "reserve_gib": budget.reserve_gib,
+            "fill_pct": args.fill}
+    if args.json:
+        args.json.write_text(sw.results_to_json(results, meta))
+        print(f"\nwrote {args.json}")
+    if not args.no_save and results:
+        path = results_store.save(
+            args.repo_root / "results", model.id, f"sweep-{args.sweep_kind}",
+            {**meta, "settings": base, "arms": results},
+            evidence_fn=lambda: results_store.evidence(budget.gpu))
+        print(f"\nsaved {path.relative_to(args.repo_root)}")
+    return 0

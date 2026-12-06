@@ -1,10 +1,14 @@
 # Building llama-server images
 
 Notes on the ROCm and Vulkan container builds, captured so recurring gotchas
-don't have to be rediscovered. Both images compile `llama-server` from a
-pinned/selected `llama.cpp` source snapshot, via `Dockerfile.rocm` /
-`Dockerfile.vulkan` (used by both `llamactl`'s Builds tab and the
-`build.docker-*.sh` scripts).
+don't have to be rediscovered. Measuring uses the native llama.cpp by default;
+images exist to compare another llama.cpp revision or the Vulkan backend on the
+same settings (`--build`, `--mode container` / `--image`); `llamactl build`
+also makes static native builds of any revision. Both images compile
+`llama-server` from a llama.cpp source snapshot via `Dockerfile.rocm` /
+`Dockerfile.vulkan`, driven by the `build.docker-*.sh` and
+`build.llama-ref.docker-*.sh` scripts (and `llamactl/core/builds.py`, which
+mirrors their cmake flags).
 
 ## Build dependencies track the source revision
 
@@ -38,6 +42,25 @@ unaffected because it doesn't build the Vulkan backend (`-DGGML_HIP=ON`, no
 > matching Ubuntu package to `Dockerfile.vulkan`. The native-build toolchain check
 > lives in `detect_native_toolchain()` in `llamactl/core/builds.py`.
 
+### ROCm: don't install Ubuntu's HIP/hipBLAS packages
+
+`rocm/dev-ubuntu-26.04` ships ROCm 10.2 with hipBLAS and rocBLAS already
+installed under `/opt/rocm` (`amdrocm-blas-dev10.2`: headers, libraries, CMake
+configs, and rocBLAS kernels per GPU, gfx103x included). ROCm 10 package names
+start with `amdrocm-`; the old `hipblas-dev` name is gone.
+
+Ubuntu's own `libhipblas-dev` (7.1.0 in 26.04's universe) depends on Ubuntu's
+HIP packages, which install headers into `/usr/include/hip`. ROCm's clang then
+finds those headers, and every HIP file fails to compile:
+
+```
+/usr/include/hip/amd_detail/amd_hip_bf16.h:1671:27: error: use of undeclared identifier '__ocml_exp10_f32'
+```
+
+`Dockerfile.rocm` therefore installs no HIP or BLAS packages. If a hipBLAS
+component is ever missing, install the matching `amdrocm-*` package from the
+ROCm repo, never Ubuntu's `libhip*`/`libamdhip*`.
+
 ## Docker layer caching ("why did the build skip?")
 
 Rebuilding an image from an **unchanged** source ref finishes in ~1 second with
@@ -54,7 +77,7 @@ claims to be:
 
 | | Vulkan | ROCm |
 |---|---|---|
-| Base | `ubuntu:24.04` | `rocm/dev-ubuntu-24.04` |
+| Base | `ubuntu:24.04` | `rocm/dev-ubuntu-26.04` |
 | Size | ~700 MB (slim, multi-stage) | ~12 GB (single-stage) |
 | Backend lib | `libggml-vulkan.so` → `libvulkan.so.1` | `libggml-hip.so` → `libamdhip64`/`rocblas` |
 
@@ -72,10 +95,9 @@ happens in a `builder` stage that is discarded, leaving only the binary and its
 To recompile the same ref from scratch (e.g. to rule out a stale cache), bypass
 the layer cache:
 
-- **llamactl Builds tab:** tick **Force rebuild (no cache)** before pressing Build.
-  This passes `--no-cache` to the build (`BuildRequest(no_cache=True)` →
-  `build_image(..., no_cache=True)`). It applies to image builds; native builds
-  already run in a fresh temporary context every time, so they are never cached.
+- **llamactl core:** `build_image(..., no_cache=True)` (`BuildRequest(no_cache=True)`)
+  passes `--no-cache`; native builds run in a fresh temporary context every
+  time, so they are never cached.
 - **Shell scripts:** `build.docker-vulkan.sh --force` / `build.docker-rocm.sh --force`
   rebuild even if the image already exists and add `--no-cache`.
 - **Raw docker/podman:** `docker build --no-cache -f Dockerfile.vulkan -t <tag> <context>`.

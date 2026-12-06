@@ -1,0 +1,55 @@
+"""Tests for llamactl.core.results — the results store."""
+from __future__ import annotations
+
+import datetime
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+from llamactl.core import results as rs
+from llamactl.core.machine import GpuMem
+
+T0 = datetime.datetime(2026, 12, 6, 12, 0, 0, tzinfo=datetime.timezone.utc)
+
+
+def _ev() -> dict:
+    return {"environment": {"llama_build": "13022"}, "gpu_before": {"vram_used_gib": 0.8}}
+
+
+@dataclass
+class Row:
+    ctx: int
+    path: Path
+
+
+def test_save_writes_evidence_and_payload(tmp_path: Path) -> None:
+    p = rs.save(tmp_path, "qwen/x:Q5", "sweep-ctx", {"rows": [Row(4096, Path("/a"))]},
+                now=T0, evidence_fn=_ev)
+    assert p.parent.name == "qwen_x_Q5"  # unsafe chars replaced
+    assert p.name == "20261206T120000Z-sweep-ctx.json"
+    doc = json.loads(p.read_text())
+    assert doc["model"] == "qwen/x:Q5" and doc["kind"] == "sweep-ctx"
+    assert doc["environment"]["llama_build"] == "13022"
+    assert doc["rows"] == [{"ctx": 4096, "path": "/a"}]
+
+
+def test_same_second_does_not_overwrite(tmp_path: Path) -> None:
+    a = rs.save(tmp_path, "m", "plan", {"n": 1}, now=T0, evidence_fn=_ev)
+    b = rs.save(tmp_path, "m", "plan", {"n": 2}, now=T0, evidence_fn=_ev)
+    assert a != b and json.loads(a.read_text())["n"] == 1
+
+
+def test_load_all_sorted_and_filtered(tmp_path: Path) -> None:
+    rs.save(tmp_path, "m", "plan", {}, now=T0 + datetime.timedelta(hours=1), evidence_fn=_ev)
+    rs.save(tmp_path, "m", "bench", {}, now=T0, evidence_fn=_ev)
+    rs.save(tmp_path, "other", "plan", {}, now=T0, evidence_fn=_ev)
+    (tmp_path / "m" / "broken.json").write_text("{nope")
+    docs = rs.load_all(tmp_path, "m")
+    assert [d["kind"] for d in docs] == ["bench", "plan"]
+    assert len(rs.load_all(tmp_path)) == 3
+
+
+def test_evidence_uses_given_gpu() -> None:
+    ev = rs.evidence(GpuMem(1.0, 12.0, 0.1, "card1"), env_fn=lambda: {"kernel": "k"})
+    assert ev["environment"] == {"kernel": "k"}
+    assert ev["gpu_before"]["vram_used_gib"] == 1.0 and ev["gpu_before"]["card"] == "card1"
