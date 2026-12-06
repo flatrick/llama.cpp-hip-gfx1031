@@ -185,7 +185,7 @@ Filling a 262k context takes many minutes per arm; set `--fill-timeout`.
 | `tight` | whole-GPU free VRAM after load is below the reserve |
 | `over` | the server's VRAM exceeds the budget |
 | `spill?` | GTT grew more than 0.25 GiB over the sweep's lowest reading; VRAM plateaus when allocations spill, so VRAM alone can't show it |
-| `clamped` | granted context ≠ requested; excluded from the line fit |
+| `clamped` | granted context < requested; excluded from the line fit (rounding up to a multiple of 256 is not a clamp) |
 | `fit-failed` | llama.cpp's `--fit` failed; it only *warns* and carries on |
 | `fail` | did not load; the server log tail is shown |
 

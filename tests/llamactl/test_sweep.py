@@ -233,6 +233,14 @@ def test_ctx_sweep_measures_and_flags_clamp_and_spill() -> None:
     assert line is not None and line.predict(131072) - 7.6 > sw.LINE_TOLERANCE_GIB
 
 
+def test_round_up_of_ctx_is_not_clamped() -> None:
+    # verbatim numbers from a native sweep: asked 130000, the server granted 130048 (508 x 256)
+    fake = FakeEnv(lambda s: {"vram": 8.0, "granted": 130048})
+    [r] = sw.run_arms(fake.env(), {}, sw.ctx_arms([130000]), 8080, _opts())
+    assert not r.clamped and r.verdict == "ok"
+    assert sw.line_points([r]) == [(130048, pytest.approx(8.0))]
+
+
 def test_server_dying_during_load_is_a_fail_with_log_tail() -> None:
     fake = FakeEnv(lambda s: {"dies": True, "log": LOAD_LOG + "ggml_cuda: out of memory\n"})
     [r] = sw.run_arms(fake.env(), {}, sw.ctx_arms([65536]), 8080, _opts())

@@ -271,8 +271,11 @@ class ArmResult:
 
     @property
     def clamped(self) -> bool:
+        """The server granted less context than asked. Rounding up (llama.cpp pads
+        n_ctx to a multiple of 256) gives at least what was asked, so it is not a clamp."""
         return (self.requested_ctx is not None and self.granted_ctx is not None
-                and self.granted_ctx != self.requested_ctx)
+                and self.granted_ctx < self.requested_ctx)
+
 
 
 @dataclass
