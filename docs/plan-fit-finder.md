@@ -138,7 +138,7 @@ the new command on a small model before moving on.
   - `--samplers greedy|config`; default depths 0, 16k doubling up to 80% of the granted context;
   - `find` step 3 uses the same engine choice and records `bench_engine`;
   - `sweep --fill` and the server engine fill with public-domain novels (`llamactl/data/filler-sources.toml`), not the repeated sentence.
-  - Filler: 662,044 tokens with the Qwen3.6-35B-A3B tokenizer (sha256 `8839d062…0931`).
+  - Filler: 662,044 tokens with the Qwen3.6-35B-A3B tokenizer (sha256 `8839d062…0931`), recorded as `filler.tokens` in `results/qwen3.6-35b-a3b-mtp/20261206T134322Z-bench.json` (committed). Every server-engine bench run records it; to re-derive: `python -m llamactl bench qwen3.6-35b-a3b-mtp --set ctx_size=32768 --set n_cpu_moe=36 --depths 0`.
   - Measured on GPU (native b13022, Qwen3.6-35B-A3B-MTP UD-Q5_K_XL, `ctx_size = 32768`, `n_cpu_moe = 36`, q8_0 KV, ubatch 256):
 
     | depth | engine (samplers, reps) | pp t/s | tg t/s | MTP accepted | VRAM / GTT GiB |
@@ -150,7 +150,17 @@ the new command on a small model before moving on.
     | 16384 | server (config, 3) | 210.6 ± 0.1 | 27.0 ± 1.2 | 31% (145/467) | 6.28 / 0.03 |
     | 16384 | llama-bench (2) | 209.8 ± 1.2 | 29.9 ± 0.1 | no MTP | – |
 
-    Results: `20261206T124157Z-bench.json` (server, greedy), `20261206T124610Z-bench.json` (server, config), `20261206T124829Z-bench.json` (llama-bench), in `results/qwen3.6-35b-a3b-mtp/`.
+    Results (committed): `20261206T124157Z-bench.json` (server, greedy), `20261206T124610Z-bench.json` (server, config), `20261206T124829Z-bench.json` (llama-bench), in `results/qwen3.6-35b-a3b-mtp/`.
+
+    Reproduce (native b13022, after `python -m llamactl machine` shows the GPU free):
+
+    ```
+    python -m llamactl bench qwen3.6-35b-a3b-mtp --set ctx_size=32768 --set n_cpu_moe=36 --depths 0 16384
+    python -m llamactl bench qwen3.6-35b-a3b-mtp --set ctx_size=32768 --set n_cpu_moe=36 --depths 0 16384 --samplers config
+    python -m llamactl bench qwen3.6-35b-a3b-mtp --set ctx_size=32768 --set n_cpu_moe=36 --depths 0 16384 --engine llama-bench
+    ```
+
+    A re-run reproduces the shape (pp equal across engines at 16k, MTP gain falling with acceptance, `prompt_n` 512 / `cache_n` 16384), not identical t/s: speeds vary between runs (a later depth-0 greedy run gave pp 205.9, tg 38.2, 72/108). The committed files are the exact record.
   - Reading:
     - Depth alone costs little: without MTP, tg goes from 31.4 to 29.9 t/s (−5%) between 0 and 16k.
     - The MTP gain depends on acceptance, which falls with depth on book text: +25% at depth 0 (67%), about +1% at 16k greedy (41%), −10% at 16k with the config's samplers (31%). With high acceptance (code, structured or repetitive output) MTP can reach up to about 2x.

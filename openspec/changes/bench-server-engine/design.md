@@ -17,7 +17,11 @@ See proposal.md for why. Relevant current state:
   llama-bench directly.
 
 The spike measured on b13022, 32k context, `n_cpu_moe = 36`, greedy, using
-`/completion` with token arrays (`timings.cache_n` is the reused prefix):
+`/completion` with token arrays (`timings.cache_n` is the reused prefix).
+These numbers are unreproducible: the spike's prompt text and script were not
+recorded and no result file exists. Treat them as indicative only; the
+reproducible measurements are the committed results cited in
+`docs/plan-fit-finder.md` (Progress).
 
 | request | prompt_n | cache_n | result |
 |---|---:|---:|---|

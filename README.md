@@ -262,8 +262,10 @@ warning and is recorded in the result. Every result records the filler's
 sha256, so compare runs only when it matches; today it is
 `8839d06271277f1aab5c320947bd00d870a36a489731e08cc6c3a588beba0931` (2,623,051
 characters, 662,044 tokens with the Qwen3.6-35B-A3B tokenizer: enough for
-default depths at a 262k context without wrapping). Without network and without cached copies, the command fails
-before launching the server and names the missing URLs.
+default depths at a 262k context without wrapping). Every server-engine run
+records the count as `filler.tokens` in its `-bench.json`; the figure above is
+from `results/qwen3.6-35b-a3b-mtp/20261206T134322Z-bench.json`. Without network and without cached copies, the command fails before
+launching the server and names the missing URLs.
 
 ### `llamactl find` — the whole search in one command
 

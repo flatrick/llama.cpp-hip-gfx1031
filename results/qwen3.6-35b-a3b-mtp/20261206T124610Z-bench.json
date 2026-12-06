@@ -1,0 +1,164 @@
+{
+  "model": "qwen3.6-35b-a3b-mtp",
+  "kind": "bench",
+  "time_utc": "2026-12-06T12:46:10.602955+00:00",
+  "environment": {
+    "kernel": "7.3.6-arch1-2",
+    "rocm": "10.2.0",
+    "llama_server": "/usr/bin/llama-server",
+    "llama_build": "13022",
+    "llama_commit": "986cb96a8d",
+    "gfx_targets": "gfx1031"
+  },
+  "gpu_before": {
+    "vram_used_gib": 0.6490097045898438,
+    "vram_total_gib": 11.984375,
+    "gtt_used_gib": 0.08852005004882812,
+    "card": "card1"
+  },
+  "backend": "rocm",
+  "mode": "native",
+  "settings": {
+    "ctx_size": 32768,
+    "batch_size": 1024,
+    "ubatch_size": 256,
+    "n_gpu_layers": -1,
+    "n_cpu_moe": 36,
+    "parallel": 1,
+    "flash_attn": "on",
+    "no_mmproj": true,
+    "jinja": true,
+    "cram": 2048,
+    "top_k": 20,
+    "top_p": 0.95,
+    "temp": 1.0,
+    "presence_penalty": 1.5,
+    "reasoning": "auto",
+    "no_prefill_assistant": true,
+    "min_p": 0.0,
+    "repeat_penalty": 1.0,
+    "spec_type": "draft-mtp",
+    "spec_draft_n_max": 2,
+    "cache_type_k": "q8_0",
+    "cache_type_v": "q8_0",
+    "load_mode": "none"
+  },
+  "engine": "server",
+  "samplers": "config",
+  "reps": 3,
+  "rows": [
+    {
+      "variant": "settings",
+      "depth": 0,
+      "n_prompt": 512,
+      "n_gen": 128,
+      "n_cpu_moe": 36,
+      "type_k": "q8_0",
+      "type_v": "q8_0",
+      "reps": 3,
+      "prompt_n": 512,
+      "cache_n": 0,
+      "pp_tps": 230.69071809114897,
+      "pp_stddev": 13.247211702380879,
+      "tg_tps": 39.725887790534166,
+      "tg_stddev": 0.4080905666569048,
+      "draft_n": 323,
+      "draft_n_accepted": 217,
+      "vram_gib": 6.267730712890625,
+      "gtt_gib": 0.027431488037109375,
+      "cache_miss": false,
+      "filler_wrapped": false,
+      "error": null,
+      "rep_prompt_n": [
+        512,
+        512,
+        512
+      ],
+      "rep_cache_n": [
+        0,
+        0,
+        0
+      ],
+      "acceptance": 0.6718266253869969,
+      "flags": []
+    },
+    {
+      "variant": "settings",
+      "depth": 16384,
+      "n_prompt": 512,
+      "n_gen": 128,
+      "n_cpu_moe": 36,
+      "type_k": "q8_0",
+      "type_v": "q8_0",
+      "reps": 3,
+      "prompt_n": 512,
+      "cache_n": 16384,
+      "pp_tps": 210.62532004637532,
+      "pp_stddev": 0.06609203666031592,
+      "tg_tps": 27.031013494831814,
+      "tg_stddev": 1.204753481431615,
+      "draft_n": 467,
+      "draft_n_accepted": 145,
+      "vram_gib": 6.28179931640625,
+      "gtt_gib": 0.027431488037109375,
+      "cache_miss": false,
+      "filler_wrapped": false,
+      "error": null,
+      "rep_prompt_n": [
+        512,
+        512,
+        512
+      ],
+      "rep_cache_n": [
+        16384,
+        16384,
+        16384
+      ],
+      "acceptance": 0.31049250535331907,
+      "flags": []
+    }
+  ],
+  "variants": [
+    {
+      "label": "settings",
+      "settings": {
+        "ctx_size": 32768,
+        "batch_size": 1024,
+        "ubatch_size": 256,
+        "n_gpu_layers": -1,
+        "n_cpu_moe": 36,
+        "parallel": 1,
+        "flash_attn": "on",
+        "no_mmproj": true,
+        "jinja": true,
+        "cram": 2048,
+        "top_k": 20,
+        "top_p": 0.95,
+        "temp": 1.0,
+        "presence_penalty": 1.5,
+        "reasoning": "auto",
+        "no_prefill_assistant": true,
+        "min_p": 0.0,
+        "repeat_penalty": 1.0,
+        "spec_type": "draft-mtp",
+        "spec_draft_n_max": 2,
+        "cache_type_k": "q8_0",
+        "cache_type_v": "q8_0",
+        "load_mode": "none"
+      },
+      "granted_ctx": 32768,
+      "depths": [
+        0,
+        16384
+      ],
+      "load_s": 24.081213308999395,
+      "error": null
+    }
+  ],
+  "filler": {
+    "sha256": "8839d06271277f1aab5c320947bd00d870a36a489731e08cc6c3a588beba0931",
+    "mismatches": [],
+    "tokens": null
+  },
+  "interrupted": false
+}

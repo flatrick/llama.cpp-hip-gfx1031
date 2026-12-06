@@ -15,7 +15,7 @@ group unless a group's tasks have different purposes.
 
   Verify with unit tests in `tests/llamactl/test_filler.py` using fake files and a fake fetcher: normalization, download, mismatch warning, offline error, slicing and wrap.
 - [x] 1.3 One-off: build the filler from the cached books and count it with a running server's `/tokenize`. Record the token count and the filler sha256 in the README's bench section, and document `public-domain/` (git-ignored, filled on first use). Verify that the count is at least 262144 tokens.
-  - Outcome (2026-12-06, b13022, Qwen3.6-35B-A3B tokenizer): 662,044 tokens, sha256 `8839d062…0931`. PASS.
+  - Outcome (2026-12-06, b13022, Qwen3.6-35B-A3B tokenizer): 662,044 tokens, sha256 `8839d062…0931`. PASS. The one-off count was not kept; it is re-derived by every server-engine bench run (`filler.tokens`), and the committed `results/qwen3.6-35b-a3b-mtp/20261206T134322Z-bench.json` (`bench qwen3.6-35b-a3b-mtp --set ctx_size=32768 --set n_cpu_moe=36 --depths 0`) shows the same 662,044.
 
 ## 2. Shared server-request helpers (refactor, no behaviour change)
 
