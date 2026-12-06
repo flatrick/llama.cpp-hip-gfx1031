@@ -115,9 +115,19 @@ the new command on a small model before moving on.
   - It reported that the configured `ctx_size = 262144` with `n_cpu_moe = 33` projects to 10.40 GiB, over the 9.66 GiB budget.
   - Context 262144 needs `n_cpu_moe = 35`; at `n_cpu_moe = 33` the largest context is about 196k.
 
+- **Phase 3** done (2026-12-06):
+  - `llamactl bench` (llama-bench pp/tg at depths, `--n-cpu-moe`/`--cache` variants);
+  - `sweep --fill PCT`;
+  - `results/` store written by plan, sweep and bench.
+  - Fixed: host weights live in the `ROCm_Host` buffer; the server's own projection is parsed.
+  - First successful native sweep (Qwen3.6-35B-A3B-MTP, 16k, `n_cpu_moe = 34`):
+    - VRAM 7.03 GiB vs llama-fit-params 6.19 GiB vs server projection 6.86 GiB;
+    - at 14,208 filled tokens: VRAM +0.14 GiB, GTT flat, tg 40 t/s, MTP acceptance 79%.
+
 ## Open questions
 
-- Does llama-fit-params count the MTP draft head? The crashed sweep measured
-  6829 MiB ROCm0 model buffer against a projection of 6226 MiB at
-  `n_cpu_moe = 33`. Calibrate in phase 2 by comparing `plan` against `sweep` on
-  the same settings.
+- How big is the MTP margin at large contexts? At 16k with `n_cpu_moe = 34`:
+  - measured VRAM was 0.84 GiB above the llama-fit-params projection;
+  - the server's own projection, which includes the MTP draft context, was 0.17 GiB below measured;
+  - so the 0.75 GiB margin plus about 0.1 GiB runtime overhead fits at 16k.
+  - Not yet checked: whether the draft context grows with `ctx_size`. Confirm with a 262k sweep.
