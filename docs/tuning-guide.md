@@ -206,6 +206,29 @@ python -m llamactl sweep ctx qwen4-35b-a3b-mtp --values 65536 --no-generate --se
 
 and read the `RS buffer size` and `compute buffer size` lines of each run's log.
 
+**Speed with all slots busy** (same build and model, `n_cpu_moe = 34`, MTP on,
+greedy, ~2k-token prompt and 160 generated tokens per request, all requests
+sent at once by `sweep slots`):
+
+| | per request tg | total decode | end-to-end | per request pp |
+|---|---|---|---|---|
+| 1 slot, ctx 130000 | 40.3 t/s | 40.3 t/s | | 251 t/s |
+| 4 slots × 32k, split | 5.7–10.7 t/s (mean ~10.5) | 41.6–42.8 t/s | 14.1–14.8 t/s | 77–104 t/s |
+| 4 slots × 32k, unified | 5.6–10.7 t/s (mean ~10.7) | 42.6–42.9 t/s | 14.4–14.5 t/s | 76–89 t/s |
+
+On this setup four busy slots **share** about the speed of one: the total
+decode rate barely moves, so each agent gets about a quarter. Why is not
+established (a guess: the experts on the CPU, `n_cpu_moe = 34`, limit the
+batch). End-to-end is all generated tokens over the wall time including the
+four prefills. Split and unified run at the same speed; unified costs 0.34 GiB
+more VRAM here (9.48 vs 9.14 GiB).
+
+Evidence: `results/qwen4-35b-a3b-mtp/20261206T172053Z-sweep-slots.json` and
+`…20261206T172435Z-sweep-slots.json` (two runs; ranges above span both), and
+`…20261206T154730Z-sweep-moe.json` (the 1-slot row, arm 34). Re-derive with
+`python -m llamactl sweep slots qwen4-35b-a3b-mtp --slot-ctx 32768` and
+`python -m llamactl sweep moe qwen4-35b-a3b-mtp --ctx-size 130000 --values 34`.
+
 ### `ubatch_size` / `batch_size`
 
 `batch_size` (default 2048) is how many prompt tokens are submitted per round;
@@ -322,7 +345,7 @@ the configs carry them per model and per preset.
 | KV q8_0 → q4_0 | -- | ↓ | ↓ |
 | `n_cpu_moe` ↑ | ↓ | ↓↓ | ↓↓ |
 | `spec_type = "draft-mtp"` | -- | ↑↑ (if accepted) | ↑ |
-| `parallel` ↑ | expected ↓ per request when slots are busy (not measured yet) | expected ↓ per request when slots are busy (not measured yet) | ↑ (recurrent state per slot; more with unified KV) |
+| `parallel` ↑ | ↓ per request when slots are busy | ↓↓ per request when slots are busy; total about unchanged (measured below) | ↑ (recurrent state per slot; more with unified KV) |
 
 To measure it, `python -m llamactl bench MODEL` times both at context depths.
 With speculative decoding (`spec_type`, `model_draft`) it uses the server
