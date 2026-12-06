@@ -358,7 +358,12 @@ comment naming repo, ref and path. A changed file is a warning and is recorded
 in the result; an anchor that is missing or occurs twice stops the command
 before launch. The filler's sha256 is
 `1b62c43e393679892e1fe6e9dc7e3b12f6d46caf60f5ee6ca6d6494f4edc9b43`
-(1,435,876 characters).
+(1,435,876 characters, 414,053 tokens with the Qwen4-35B-A3B tokenizer: enough
+for default depths at a 262k context without wrapping; from
+`results/qwen4-35b-a3b-mtp/20261206T192720Z-bench.json`). The first file
+(`argparse.py`, 101,691 characters) is about the first 29k tokens (estimated
+at the filler's average of 3.5 characters per token), so depths up to 16k are
+all Python; that run's 64k rows sit in `btree.c`.
 
 ### `llamactl find` — the whole search in one command
 
