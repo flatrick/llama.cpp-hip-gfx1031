@@ -47,7 +47,7 @@ def _setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, settings: dict[str, 
 
 def _args(tmp_path: Path, **kw: Any) -> argparse.Namespace:
     base = dict(model="m", backend=None, preset=None, set=[], depths=None, prompt_tokens=512,
-                gen_tokens=128, reps=2, n_cpu_moe=None, cache=None, binary=None,
+                gen_tokens=128, reps=2, n_cpu_moe=None, cache=None, binary=None, build=None,
                 no_save=False, repo_root=tmp_path)
     base.update(kw)
     return argparse.Namespace(**base)

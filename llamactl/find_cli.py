@@ -20,6 +20,7 @@ from llamactl.cli_common import (
     CliError,
     add_budget_args,
     add_model_args,
+    build_tools,
     live_budget,
     load_model_context,
     local_model,
@@ -53,6 +54,8 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
     p.add_argument("--mode", choices=["container", "native"], help="default: llamactl.toml")
     p.add_argument("--image", help="container image override")
     p.add_argument("--binary", help="native llama-server path (default: PATH)")
+    p.add_argument("--build", metavar="SPEC",
+                   help="use a registered build (tag, sha prefix or ref; see `llamactl builds`)")
     p.add_argument("--load-timeout", type=float, default=900.0, metavar="S")
     p.add_argument("--no-save", action="store_true", help="don't write results/")
     p.set_defaults(repo_root=repo_root, func=run)
@@ -76,7 +79,14 @@ def run(args: argparse.Namespace) -> int:
     ctx = load_model_context(args, args.repo_root)
     facts = local_model(ctx)
     budget = live_budget(args, ctx.global_cfg)
-    proj = make_projector(ctx, facts)
+    mode = args.mode or ctx.global_cfg.default_mode
+    image, binary, fit_bin, bench_bin = args.image, args.binary, None, shutil.which("llama-bench")
+    build_label = None
+    if args.build:
+        bt = build_tools(args.repo_root, args.build)
+        mode, image, binary, fit_bin, bench_bin = bt.mode, bt.image, bt.server, bt.fit_params, bt.bench
+        build_label = bt.label
+    proj = make_projector(ctx, facts, binary=fit_bin)
     base = dict(ctx.settings)
     if args.cache:
         base["cache_type_k"] = base["cache_type_v"] = args.cache
@@ -84,11 +94,12 @@ def run(args: argparse.Namespace) -> int:
                     if args.extra is not None else projection_margin(base, facts.path))
     usable_mib = (budget.gib - extra) * 1024
     target = args.ctx or base.get("ctx_size") or facts.ctx_train or 32768
-    mode = args.mode or ctx.global_cfg.default_mode
 
     print(f"{ctx.model.id} · {facts.name} · {'MoE' if facts.is_moe else 'dense'} · "
           f"{ctx.backend}/{mode}")
     print(budget.describe())
+    if build_label:
+        print(f"using registered build {build_label}")
     for n in notes:
         print(f"  projection margin {n}")
 
@@ -118,8 +129,8 @@ def run(args: argparse.Namespace) -> int:
     # 2. confirm with real launches
     try:
         env = sw.make_env(global_cfg=ctx.global_cfg, model=ctx.model, backend=ctx.backend,
-                          mode=mode, state_dir=args.repo_root / "state", image=args.image,
-                          binary=args.binary)
+                          mode=mode, state_dir=args.repo_root / "state", image=image,
+                          binary=binary)
     except sw.SweepError as exc:
         raise CliError(str(exc)) from exc
     opts = sw.SweepOptions(budget_gib=budget.gib, min_free_gib=budget.reserve_gib,
@@ -149,7 +160,8 @@ def run(args: argparse.Namespace) -> int:
     if args.cache:
         keys += ("cache_type_k", "cache_type_v")
 
-    payload: dict[str, Any] = {"backend": ctx.backend, "mode": mode, "target_ctx": target,
+    payload: dict[str, Any] = {"backend": ctx.backend, "mode": mode, "build": build_label,
+                               "target_ctx": target,
                                "budget_gib": budget.gib, "reserve_gib": budget.reserve_gib,
                                "margin_gib": extra, "fill_pct": args.fill, "settings": base,
                                "arms": measured, "winner": None, "bench": []}
@@ -164,7 +176,7 @@ def run(args: argparse.Namespace) -> int:
 
     # 3. speed
     rows: list[bn.BenchRow] = []
-    exe = shutil.which("llama-bench")
+    exe = bench_bin
     if not args.no_bench and exe and mode == "native":
         wset = {**base, **winner}
         depths = args.depths or default_depths(wset, 512, 128, facts.ctx_train)
@@ -179,7 +191,7 @@ def run(args: argparse.Namespace) -> int:
             print(f"bench failed: {exc}", file=sys.stderr)
         payload["bench"] = rows
     elif not args.no_bench:
-        print("\n3. speed: skipped (llama-bench needs native mode and llama-bench in PATH)")
+        print("\n3. speed: skipped (needs native mode and a llama-bench from the same build)")
 
     # 4. report / write
     print(f"\nresult for {ctx.model.id}:")

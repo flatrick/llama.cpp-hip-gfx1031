@@ -14,6 +14,7 @@ from llamactl.cli_common import (
     CliError,
     add_budget_args,
     add_model_args,
+    build_tools,
     live_budget,
     load_model_context,
     local_model,
@@ -35,6 +36,8 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
                        help="default: llamactl.toml")
         p.add_argument("--image", help="container image override")
         p.add_argument("--binary", help="native llama-server path (default: PATH)")
+        p.add_argument("--build", metavar="SPEC",
+                       help="use a registered build (tag, sha prefix or ref; see `llamactl builds`)")
         p.add_argument("--max-tokens", type=int, default=160)
         p.add_argument("--prompt-tokens", type=int, default=2048,
                        help="approx. prompt length for the prefill sample (default: 2048)")
@@ -182,6 +185,11 @@ def run(args: argparse.Namespace) -> int:
     ctx = load_model_context(args, args.repo_root)
     model, backend, base, global_cfg = ctx.model, ctx.backend, ctx.settings, ctx.global_cfg
     mode = args.mode or global_cfg.default_mode
+    image, binary, fit_bin = args.image, args.binary, None
+    if args.build:
+        bt = build_tools(args.repo_root, args.build)
+        mode, image, binary, fit_bin = bt.mode, bt.image, bt.server, bt.fit_params
+        print(f"using registered build {bt.label}")
     # Budget is fixed before the first launch (no server of ours running yet).
     budget = live_budget(args, global_cfg)
     opts = sw.SweepOptions(
@@ -204,15 +212,15 @@ def run(args: argparse.Namespace) -> int:
 
     projector: Projector | None
     try:
-        projector = make_projector(ctx, local_model(ctx))
+        projector = make_projector(ctx, local_model(ctx), binary=fit_bin)
     except CliError as exc:
         projector = None
         print(f"(no projection column: {exc})", file=sys.stderr)
 
     try:
         env = sw.make_env(global_cfg=global_cfg, model=model, backend=backend, mode=mode,
-                          state_dir=args.repo_root / "state", image=args.image,
-                          binary=args.binary)
+                          state_dir=args.repo_root / "state", image=image,
+                          binary=binary)
     except sw.SweepError as exc:
         raise CliError(str(exc)) from exc
 

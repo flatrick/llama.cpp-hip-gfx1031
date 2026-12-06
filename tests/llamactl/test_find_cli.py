@@ -93,7 +93,8 @@ def _setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, budget_gib: float) -
     monkeypatch.setattr(find_cli, "live_budget", lambda a, g: Budget(
         budget_gib, GpuMem(1.0, 12.0, 0.1), 1.5, fixed=False))
     monkeypatch.setattr(find_cli, "make_projector",
-                        lambda c, f: Projector("/x", gguf, backend="vulkan", runner=_fit_runner))
+                        lambda c, f, binary=None: Projector("/x", gguf, backend="vulkan",
+                                                               runner=_fit_runner))
     monkeypatch.setattr(find_cli.sw, "make_env", lambda **kw: server.env())
     monkeypatch.setattr(find_cli.results_store, "evidence", lambda gpu=None: {"environment": {}})
     monkeypatch.setattr(find_cli.shutil, "which", lambda n: "/usr/bin/llama-bench")
@@ -107,7 +108,7 @@ def _setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, budget_gib: float) -
 def _args(tmp_path: Path, **kw: Any) -> argparse.Namespace:
     base = dict(model="m", backend=None, preset=None, set=[], reserve=None, budget=None,
                 ctx=None, cache=None, fill=None, extra=None, no_bench=False, depths=None,
-                write=False, mode="native", image=None, binary=None, load_timeout=30.0,
+                write=False, mode="native", image=None, binary=None, build=None, load_timeout=30.0,
                 no_save=False, repo_root=tmp_path)
     base.update(kw)
     return argparse.Namespace(**base)

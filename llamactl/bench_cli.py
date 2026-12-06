@@ -15,6 +15,7 @@ from typing import Any
 from llamactl.cli_common import (
     CliError,
     add_model_args,
+    build_tools,
     load_model_context,
     local_model,
 )
@@ -41,6 +42,8 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
     p.add_argument("--cache", nargs="+", metavar="TYPE",
                    help="compare KV cache types (sets K and V), e.g. --cache f16 q8_0")
     p.add_argument("--binary", help="llama-bench path (default: PATH)")
+    p.add_argument("--build", metavar="SPEC",
+                   help="use llama-bench from a registered native build (see `llamactl builds`)")
     p.add_argument("--no-save", action="store_true", help="don't write results/")
     p.set_defaults(repo_root=repo_root, func=run)
 
@@ -72,6 +75,12 @@ def run(args: argparse.Namespace) -> int:
     ctx = load_model_context(args, args.repo_root)
     facts = local_model(ctx)
     exe = args.binary or shutil.which("llama-bench")
+    if args.build:
+        bt = build_tools(args.repo_root, args.build)
+        if not bt.bench:
+            raise CliError(f"build {bt.label} has no llama-bench (image builds don't; rebuild "
+                           "it as a native target)")
+        exe = bt.bench
     if not exe:
         raise CliError("llama-bench not found in PATH (it ships with llama.cpp)")
     s = ctx.settings
