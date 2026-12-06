@@ -273,12 +273,16 @@ the configs carry them per model and per preset.
 3. `python -m llamactl plan MODEL`:
    - MoE: smallest `n_cpu_moe` per context;
    - dense: largest context per KV type.
-4. Confirm the suggestion with the `sweep` command `plan` prints. Look at:
+4. Confirm the suggestion with the `sweep` command `plan` prints, adding
+   `--fill 90` to check the context once it is nearly full. Look at:
    - `VRAM` vs `proj`;
-   - GTT (no `spill?`);
+   - GTT (no `spill?`), also after the fill;
    - granted context (not `clamped`);
    - `tg t/s`.
-5. Write the result into `configs/models/<id>.toml`.
+5. `python -m llamactl bench MODEL --n-cpu-moe ...` to see how much speed each
+   offload step costs at the depths you use.
+6. Write the result into `configs/models/<id>.toml`. Each step's numbers are
+   in `results/<model>/`.
 
 To compare backends or llama.cpp versions on the same settings, run the same
 `sweep` with `--mode container --backend vulkan` or with `--image <tag>`.

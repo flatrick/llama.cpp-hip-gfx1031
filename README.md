@@ -22,20 +22,23 @@ Plan and progress of the current rework: [`docs/plan-fit-finder.md`](docs/plan-f
 python -m llamactl machine                         # 1. what the GPU can give right now
 python -m llamactl plan  qwen3.6-35b-a3b-mtp       # 2. instant projection (seconds, no launch)
 python -m llamactl sweep moe qwen3.6-35b-a3b-mtp \
-       --ctx-size 262144 --values 36 35 34         # 3. confirm with real launches
-# 4. put the winner into configs/models/<id>.toml, then:
-python run.py --model qwen3.6-35b-a3b-mtp          # 5. start it
+       --ctx-size 262144 --values 36 35 34 --fill 90   # 3. confirm with real launches
+python -m llamactl bench qwen3.6-35b-a3b-mtp \
+       --n-cpu-moe 34 35 36                        # 4. speed at context depths
+# 5. put the winner into configs/models/<id>.toml, then:
+python run.py --model qwen3.6-35b-a3b-mtp          # 6. start it
 ```
 
 `plan` costs seconds and loads nothing, so use it to narrow the search;
-`sweep` costs a model load per setting and is the ground truth. Coming next
-(see the plan): `bench` (llama-bench speed at several context depths),
-`sweep --fill`, a results store, and `find --write` to do steps 2–4 in one go.
+`sweep` costs a model load per setting and is the ground truth; `bench` times
+prefill and generation at chosen depths. Every one of them saves its result
+under `results/` (see below). Coming next (see the plan): `find --write`, which
+does steps 2–5 in one go.
 
 ## Requirements
 
-- **Native llama.cpp** in `PATH`: `llama-server` and `llama-fit-params` (and
-  `llama-bench` once `bench` lands). On this machine that is the AUR package
+- **Native llama.cpp** in `PATH`: `llama-server`, `llama-fit-params` and
+  `llama-bench`. On this machine that is the AUR package
   `llama-cpp-rocm-git`, a gfx1031 ROCm build. `python -m llamactl machine` shows
   the build and its GPU targets.
 - Python ≥ 3.11 (`tomllib`; developed on 3.14) with `tomlkit`; `pytest` and `pyright` for
@@ -159,7 +162,13 @@ MTP draft acceptance. Then it stops the server.
 
 Common flags: `--backend`, `--mode`, `--preset`, `--set key=value`,
 `--reserve` / `--budget`, `--no-generate` (memory only), `--prompt-tokens N`,
-`--max-tokens N`, `--load-timeout S`, `--json out.json`.
+`--max-tokens N`, `--load-timeout S`, `--json out.json`, `--no-save`.
+
+**`--fill PCT`** then fills PCT% of the granted context (sized with the
+server's `/tokenize`, so it can't overflow) and records, per arm, VRAM, GTT,
+prompt tokens and prefill/generation speed at that depth. GTT growth during
+the fill counts as `spill?`, and fill-time VRAM counts against the budget.
+Filling a 262k context takes many minutes per arm; set `--fill-timeout`.
 
 | Verdict | Meaning |
 |---|---|
@@ -174,7 +183,34 @@ Common flags: `--backend`, `--mode`, `--preset`, `--set key=value`,
 Guards: it refuses to start if anything already answers on the port (a foreign
 server would be measured instead), and arms run with `--verbosity 4` because
 llama.cpp prints per-device buffer sizes, "offloaded N/M layers" and fit's
-decisions only at trace level.
+decisions only at trace level. Each row's notes show the weights held in host
+memory (the `ROCm_Host` buffer with `n_cpu_moe`) and the server's own
+projection, which unlike `proj` includes an MTP draft context.
+
+### `llamactl bench` — speed at context depths
+
+```bash
+python -m llamactl bench MODEL                          # depths 0 and 32k
+python -m llamactl bench MODEL --depths 0 16384 65536 -r 3
+python -m llamactl bench MODEL --n-cpu-moe 32 34 36     # compare offload in one run
+python -m llamactl bench MODEL --cache f16 q8_0         # compare KV types
+```
+
+Runs `llama-bench` with the model's placement, KV and batch settings and
+prints prefill (`pp`, `-p` prompt tokens, default 512) and generation (`tg`,
+`-n` tokens, default 128) tok/s after `depth` tokens are already in context,
+then a summary per `n_cpu_moe` × KV × depth. Deep tests prefill to the depth
+first and take a while. It measures speed only: llama-bench sizes its context to
+the test, not to `ctx_size`, and has no speculative decoding, so an MTP
+speed-up shows up in `sweep` (`tg t/s`, `draft`) but not here.
+
+### Results
+
+`plan`, `sweep` and `bench` each write
+`results/<model>/<UTC time>-<kind>.json` (`--no-save` to skip). Every file
+records what it was measured on: llama.cpp build and commit, GPU targets,
+kernel, ROCm version and GPU memory in use before the run, plus the resolved
+settings and all rows. Compare files across rebuilds or settings.
 
 ## `run.py` — start a config
 
