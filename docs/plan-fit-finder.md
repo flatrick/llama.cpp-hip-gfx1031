@@ -240,6 +240,17 @@ bytes per element`. Both Qwen 35B-A3B models have 1 nextn layer, 2 KV heads and
   fallback for older builds, and `plan` would need `--build`. Deferred: no time
   for llama.cpp patches now.
 
+## Later changes
+
+- **`bench` under load on all slots** (decided 2026-12-06, after OpenSpec change
+  `parallel-slots`). The server engine runs at `parallel = 1` because one slot
+  owns the prompt cache for its depth ladder. Agentic coding runs N agents at
+  once, so `bench` must also time prefill and generation with every slot busy
+  at the same time, at each depth: N prompt caches warmed to depth `d`, then N
+  measure requests sent together, reporting total and per-request tok/s and
+  MTP acceptance. `parallel-slots` only covers this at one depth (the sweep's
+  speed request and `--fill`); it leaves `bench` single-slot.
+
 ## Open questions
 
 - Does `spec_draft_type_k/v = "q8_0"` keep MTP acceptance and tok/s? It would save
