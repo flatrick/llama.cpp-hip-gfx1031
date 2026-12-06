@@ -181,8 +181,12 @@ on 12 GB need it.
 Speculative decoding. For MTP checkpoints (e.g.
 `unsloth/Qwen3.6-35B-A3B-MTP-GGUF`), `draft-mtp` uses the model's own
 multi-token-prediction head to draft tokens; `spec_draft_n_max` caps drafted
-tokens per step. Decode speeds up by roughly the accepted fraction; `sweep`
-shows acceptance in its `draft` column. Other types: `none`, `draft-simple`,
+tokens per step. It isn't a fixed speed-up: the gain depends on how many drafted
+tokens are accepted. When acceptance is high (repetitive or predictable output,
+e.g. code or structured text) generation can reach up to about 2x. When it is
+low, the gain is small or negative, because rejected drafts still cost compute.
+One example, measured on book text (Qwen3.6-35B-A3B-MTP, b13022, 32k, `n_cpu_moe = 36`): +25% at depth 0 (67% acceptance), about +1% at 16k greedy (41%), and −10% at 16k with the config's samplers (31%). `sweep` shows acceptance in its `draft`
+column and `bench` per depth. Other types: `none`, `draft-simple`,
 `draft-eagle3`, `draft-dflash`, `draft-dspark`, `ngram-*`.
 
 It costs VRAM in three places, all of which `llama-fit-params` misses:
@@ -276,6 +280,16 @@ the configs carry them per model and per preset.
 | `spec_type = "draft-mtp"` | -- | ↑↑ (if accepted) | ↑ |
 | `parallel` ↑ (not unified) | -- | -- | ↑↑ |
 
+To measure it, `python -m llamactl bench MODEL` times both at context depths.
+With speculative decoding (`spec_type`, `model_draft`) it uses the server
+engine: `llama-server` with the config's own settings, so generation includes
+whatever MTP gains or loses, and each depth reports the draft acceptance. Acceptance depends
+on the text being continued, so deep prompts are natural prose (public-domain
+novels), not a repeated sentence. The default greedy sampling repeats exactly;
+`--samplers config` gives the number for the config's samplers.
+`--engine llama-bench` shows the same model without MTP, so running both shows
+the MTP gain per depth.
+
 ---
 
 ## Finding settings for a model
@@ -296,7 +310,7 @@ in one go. By hand:
    - granted context (not `clamped`);
    - `tg t/s`.
 5. `python -m llamactl bench MODEL --n-cpu-moe ...` to see how much speed each
-   offload step costs at the depths you use.
+   offload step costs at the depths you use (MTP included for MTP configs).
 6. Write the result into `configs/models/<id>.toml`. Each step's numbers are
    in `results/<model>/`.
 

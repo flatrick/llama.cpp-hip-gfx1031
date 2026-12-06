@@ -16,6 +16,7 @@ from llamactl.cli_common import (
     add_model_args,
     build_tools,
     live_budget,
+    load_filler,
     load_model_context,
     local_model,
     make_projector,
@@ -199,6 +200,10 @@ def run(args: argparse.Namespace) -> int:
     )
     if args.fill is not None and not 0 < args.fill <= 98:
         raise CliError("--fill must be between 0 and 98 (percent of the granted context)")
+    fill_sha = None
+    if args.fill:
+        book_filler = load_filler(args.repo_root)
+        opts.fill_text, fill_sha = book_filler.text, book_filler.sha256
 
     stop_when = lambda r: False  # noqa: E731
     if args.sweep_kind == "ctx":
@@ -249,7 +254,7 @@ def run(args: argparse.Namespace) -> int:
 
     meta = {"model": model.id, "backend": backend, "mode": mode, "kind": args.sweep_kind,
             "budget_gib": budget.gib, "reserve_gib": budget.reserve_gib,
-            "fill_pct": args.fill}
+            "fill_pct": args.fill, "filler_sha256": fill_sha}
     if args.json:
         args.json.write_text(sw.results_to_json(results, meta))
         print(f"\nwrote {args.json}")

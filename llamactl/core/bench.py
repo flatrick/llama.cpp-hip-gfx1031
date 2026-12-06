@@ -105,6 +105,20 @@ def not_benched(settings: dict[str, Any]) -> list[str]:
     return [k for k in NOT_BENCHED if settings.get(k) not in (None, False, "none")]
 
 
+ENGINES = ("auto", "server", "llama-bench")
+
+
+def select_engine(settings: dict[str, Any], requested: str = "auto") -> str:
+    """`server` when the settings use speculative decoding (`spec_type` other
+    than none, or `model_draft`), which llama-bench can't run; else `llama-bench`.
+    An explicit `server` / `llama-bench` wins."""
+    if requested not in ENGINES:
+        raise ValueError(f"engine must be one of {ENGINES}")
+    if requested != "auto":
+        return requested
+    return "server" if not_benched(settings) else "llama-bench"
+
+
 class BenchError(RuntimeError):
     pass
 

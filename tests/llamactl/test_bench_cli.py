@@ -12,9 +12,11 @@ import pytest
 from llamactl import bench_cli
 from llamactl.cli_common import ModelContext
 from llamactl.core import bench as bn
+from llamactl.core import sweep as sw
 from llamactl.core.config import GlobalConfig, ModelConfig
 from llamactl.core.gguf import ModelFacts
 from llamactl.core.lifecycle import ServerState
+from tests.llamactl.test_serverbench import FILLER, FakeServer
 
 
 def _row(test: str, depth: int, ncmoe: int, tps: float) -> bn.BenchRow:
@@ -47,8 +49,9 @@ def _setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, settings: dict[str, 
 
 def _args(tmp_path: Path, **kw: Any) -> argparse.Namespace:
     base = dict(model="m", backend=None, preset=None, set=[], depths=None, prompt_tokens=512,
-                gen_tokens=128, reps=2, n_cpu_moe=None, cache=None, binary=None, build=None,
-                no_save=False, repo_root=tmp_path)
+                gen_tokens=128, reps=None, n_cpu_moe=None, cache=None, binary=None, build=None,
+                no_save=False, repo_root=tmp_path, engine="auto", samplers="greedy",
+                load_timeout=30.0)
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -57,9 +60,11 @@ def test_bench_runs_summarises_and_saves(monkeypatch, tmp_path, capsys) -> None:
     captured: dict[str, Any] = {}
     _setup(monkeypatch, tmp_path, {"ctx_size": 65536, "n_cpu_moe": 33,
                                    "spec_type": "draft-mtp"}, captured)
-    assert bench_cli.run(_args(tmp_path, n_cpu_moe=[30, 33])) == 0
+    assert bench_cli.run(_args(tmp_path, n_cpu_moe=[30, 33], engine="llama-bench")) == 0
     out = capsys.readouterr().out
+    assert "engine: llama-bench" in out
     assert "-ncmoe" in captured["argv"] and "30,33" in captured["argv"]
+    assert captured["argv"][captured["argv"].index("-r") + 1] == "2"   # llama-bench default
     assert captured["argv"][captured["argv"].index("-d") + 1] == "0,32768"
     assert "spec_type is not supported by llama-bench" in out
     assert "900.0±1.0" in out and "30.0±1.0" in out  # pivoted summary
@@ -67,6 +72,7 @@ def test_bench_runs_summarises_and_saves(monkeypatch, tmp_path, capsys) -> None:
     assert len(saved) == 1
     doc = json.loads(saved[0].read_text())
     assert len(doc["rows"]) == 4 and doc["rows"][0]["test"] == "pp"
+    assert doc["engine"] == "llama-bench"
 
 
 def test_default_depths_cap_below_ctx() -> None:
@@ -87,3 +93,102 @@ def test_summary_sorts_and_pairs() -> None:
     assert lines[1].split()[:2] == ["30", "q8_0"] and "41.0" in lines[1]
     assert lines[2].split()[:2] == ["33", "q8_0"] and "35.0" in lines[2]
 
+
+
+# ── engine selection and the server engine ────────────────────────────────────
+
+def _server_setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, settings: dict[str, Any],
+                  fake: FakeServer) -> dict[str, Any]:
+    captured: dict[str, Any] = {}
+    _setup(monkeypatch, tmp_path, settings, captured)
+    monkeypatch.setattr(bench_cli, "load_filler", lambda root: FILLER)
+
+    def make_env(**kw: Any) -> sw.SweepEnv:
+        captured["env_kw"] = kw      # what bench_cli asked for (mode, binary, ...)
+        return fake.env()
+    monkeypatch.setattr(bench_cli.sw, "make_env", make_env)
+    return captured
+
+
+def test_select_engine() -> None:
+    assert bn.select_engine({"spec_type": "draft-mtp"}) == "server"
+    assert bn.select_engine({"model_draft": "d.gguf"}) == "server"
+    assert bn.select_engine({"spec_type": "none"}) == "llama-bench"
+    assert bn.select_engine({}) == "llama-bench"
+    assert bn.select_engine({"spec_type": "draft-mtp"}, "llama-bench") == "llama-bench"
+    assert bn.select_engine({}, "server") == "server"
+
+
+def test_mtp_model_defaults_to_server_engine(monkeypatch, tmp_path, capsys) -> None:
+    fake = FakeServer(granted=32768)
+    captured = _server_setup(monkeypatch, tmp_path, {"ctx_size": 32768, "n_cpu_moe": 36,
+                                                     "spec_type": "draft-mtp",
+                                                     "cache_type_k": "q8_0",
+                                                     "cache_type_v": "q8_0"}, fake)
+    assert bench_cli.run(_args(tmp_path, depths=[0, 16384])) == 0
+    out = capsys.readouterr().out
+    assert "argv" not in captured                       # llama-bench never ran
+    assert fake.launched[0]["parallel"] == 1 and fake.launched[0]["spec_type"] == "draft-mtp"
+    assert "engine: server · samplers: greedy · 1 rep" in out
+    assert "73/107 68%" in out                          # acceptance column
+    doc = json.loads(next((tmp_path / "results" / "m").glob("*-bench.json")).read_text())
+    assert doc["engine"] == "server" and doc["samplers"] == "greedy" and doc["reps"] == 1
+    assert [r["depth"] for r in doc["rows"]] == [0, 16384]
+    assert doc["rows"][1]["prompt_n"] == 512 and doc["rows"][1]["cache_n"] == 16384
+    assert doc["rows"][1]["acceptance"] == pytest.approx(73 / 107)
+    assert doc["filler"]["sha256"] == FILLER.sha256
+    assert doc["filler"]["tokens"] == len(FILLER.text)   # recorded by every server run
+
+
+def test_plain_model_keeps_llama_bench(monkeypatch, tmp_path, capsys) -> None:
+    captured: dict[str, Any] = {}
+    _setup(monkeypatch, tmp_path, {"ctx_size": 65536}, captured)
+    assert bench_cli.run(_args(tmp_path)) == 0
+    assert "argv" in captured and "engine: llama-bench" in capsys.readouterr().out
+
+
+def test_explicit_server_engine_on_plain_model(monkeypatch, tmp_path, capsys) -> None:
+    fake = FakeServer(draft=None)
+    captured = _server_setup(monkeypatch, tmp_path, {"ctx_size": 32768}, fake)
+    assert bench_cli.run(_args(tmp_path, engine="server", depths=[0], samplers="config",
+                               n_cpu_moe=[34, 36])) == 0
+    out = capsys.readouterr().out
+    assert "argv" not in captured and "engine: server · samplers: config · 3 reps" in out
+    assert [s["n_cpu_moe"] for s in fake.launched] == [34, 36]
+    assert captured["env_kw"]["mode"] == "native"
+
+
+def test_server_engine_interrupt_saves_partial_rows(monkeypatch, tmp_path, capsys) -> None:
+    fake = FakeServer(interrupt_at=16384)              # Ctrl-C during the 16384 measure
+    _server_setup(monkeypatch, tmp_path, {"ctx_size": 32768, "spec_type": "draft-mtp"}, fake)
+    assert bench_cli.run(_args(tmp_path, depths=[0, 16384])) == 130
+    captured = capsys.readouterr()
+    assert "interrupted" in captured.err and fake.stopped == 1
+    assert "summary:" in captured.out                  # rows so far are still printed
+    doc = json.loads(next((tmp_path / "results" / "m").glob("*-bench.json")).read_text())
+    assert doc["interrupted"] is True and doc["engine"] == "server"
+    assert [r["depth"] for r in doc["rows"]] == [0]
+
+
+def test_server_engine_binary_needs_sibling_server(monkeypatch, tmp_path) -> None:
+    _server_setup(monkeypatch, tmp_path, {"spec_type": "draft-mtp"}, FakeServer())
+    with pytest.raises(bench_cli.CliError, match="no llama-server next to"):
+        bench_cli.run(_args(tmp_path, binary=str(tmp_path / "llama-bench")))
+
+
+def test_server_summary_marks_cache_miss() -> None:
+    from llamactl.core import serverbench as sb
+    ok = sb.DepthRow("settings", 0, 512, 128, 36, "q8_0", "q8_0", reps=1, prompt_n=512,
+                     cache_n=0, pp_tps=190.0, pp_stddev=0.0, tg_tps=36.0, tg_stddev=0.0,
+                     draft_n=107, draft_n_accepted=73, vram_gib=9.3, gtt_gib=0.05)
+    miss = sb.DepthRow("settings", 16384, 512, 128, 36, "q8_0", "q8_0", reps=1,
+                       prompt_n=16896, cache_n=0, tg_tps=35.0, tg_stddev=0.0, cache_miss=True)
+    res = sb.ServerBenchResult(variants=[sb.VariantResult("settings", {}, rows=[ok, miss])])
+    lines = bench_cli.server_summary(res, "greedy", 1)
+    assert lines[0] == "engine: server · samplers: greedy · 1 rep"
+    assert lines[1].split() == ["n_cpu_moe", "KV", "depth", "pp", "t/s", "tg", "t/s", "accept",
+                                "VRAM", "GTT", "flags"]
+    assert lines[2].split() == ["36", "q8_0", "0", "190.0", "36.0", "73/107", "68%", "9.30",
+                                "0.05"]
+    assert lines[3].split()[:5] == ["36", "q8_0", "16384", "-", "35.0"]
+    assert lines[3].endswith("cache miss")

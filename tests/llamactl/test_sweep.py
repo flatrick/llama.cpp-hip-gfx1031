@@ -193,7 +193,7 @@ class FakeEnv:
         if url.endswith("/tokenize"):  # 2 tokens per word in this fake tokenizer
             return {"tokens": [0] * (2 * len(payload["content"].split()))}
         content = payload["messages"][0]["content"]
-        if "what does the archive list" in content:  # the --fill request
+        if sw.FILL_QUESTION in content:  # the --fill request
             self.current["filled"] = True
             self.fill_prompts.append(content)
             return {"timings": {"prompt_n": 2 * len(content.split()),
@@ -340,25 +340,43 @@ def test_filler_prompt_length_scales() -> None:
 
 # ── --fill ────────────────────────────────────────────────────────────────────
 
+# Stand-in for the book filler (core/filler.py): narrative prose, not the sentence.
+BOOK = ("Call me Ishmael. Some years ago, never mind how long precisely, having little "
+        "or no money in my purse, and nothing particular to interest me on shore, I "
+        "thought I would sail about a little and see the watery part of the world.\n\n") * 50
+
+
 def test_fill_sizes_prompt_with_tokenizer_and_remeasures() -> None:
     fake = FakeEnv(lambda s: {"vram": 7.0, "fill_vram": 7.05, "granted": 65536})
     [r] = sw.run_arms(fake.env(), {"ctx_size": 65536}, [sw.Arm("a")], 8080,
-                      _opts(fill_pct=90, max_tokens=160))
+                      _opts(fill_pct=90, max_tokens=160, fill_text=BOOK))
     target = int(65536 * 0.9) - 160 - sw.FILL_SAFETY_TOKENS
-    assert r.fill_tokens is not None and target - 100 < r.fill_tokens <= 65536 - 160
+    assert r.fill_tokens is not None and target - 0.04 * target < r.fill_tokens <= 65536 - 160
     assert r.fill_vram_gib == pytest.approx(7.05) and r.fill_tg_tps == 20.0
     assert r.verdict == "ok"
+    # the prompt is the book text (repeated from the start when shorter), then the question
+    [prompt] = fake.fill_prompts
+    assert prompt.startswith("Call me Ishmael.") and prompt.endswith(sw.FILL_QUESTION)
+    assert "archive" not in prompt
+
+
+def test_fill_without_text_is_a_fill_error() -> None:
+    fake = FakeEnv(lambda s: {"vram": 7.0, "granted": 32768})
+    [r] = sw.run_arms(fake.env(), {"ctx_size": 32768}, [sw.Arm("a")], 8080, _opts(fill_pct=80))
+    assert r.fill_error is not None and "filler" in r.fill_error and fake.fill_prompts == []
 
 
 def test_fill_gtt_growth_is_spill() -> None:
     fake = FakeEnv(lambda s: {"vram": 7.0, "gtt": 0.1, "fill_gtt": 1.2, "granted": 32768})
-    [r] = sw.run_arms(fake.env(), {"ctx_size": 32768}, [sw.Arm("a")], 8080, _opts(fill_pct=80))
+    [r] = sw.run_arms(fake.env(), {"ctx_size": 32768}, [sw.Arm("a")], 8080,
+                      _opts(fill_pct=80, fill_text=BOOK))
     assert r.verdict == "spill?"
 
 
 def test_fill_vram_over_budget_is_over() -> None:
     fake = FakeEnv(lambda s: {"vram": 9.5, "fill_vram": 10.4, "granted": 32768})
-    [r] = sw.run_arms(fake.env(), {"ctx_size": 32768}, [sw.Arm("a")], 8080, _opts(fill_pct=80))
+    [r] = sw.run_arms(fake.env(), {"ctx_size": 32768}, [sw.Arm("a")], 8080,
+                      _opts(fill_pct=80, fill_text=BOOK))
     assert r.verdict == "over"
 
 

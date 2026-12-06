@@ -22,8 +22,8 @@ Plan and progress: `docs/plan-fit-finder.md`.
 - `python -m llamactl machine`: VRAM now, VRAM holders, budget, tool builds.
 - `python -m llamactl plan MODEL`: instant projection via `llama-fit-params`.
 - `python -m llamactl sweep ctx|moe|fit MODEL [--fill PCT]`: real launches, measured VRAM/GTT/speed (at depth with `--fill`).
-- `python -m llamactl bench MODEL`: llama-bench prefill/generation tok/s at context depths (no MTP).
-- `python -m llamactl find MODEL --ctx N [--fill PCT] [--write]`: plan → confirm with real launches → bench; `--write` stores the winner in the model TOML.
+- `python -m llamactl bench MODEL [--engine auto|server|llama-bench] [--samplers greedy|config]`: prefill/generation tok/s at context depths; MTP-aware via server engine (auto for `spec_type`/`model_draft`), default depths 0, 16k doubling up to 80% of the granted ctx.
+- `python -m llamactl find MODEL --ctx N [--fill PCT] [--write]`: plan → confirm with real launches → bench (server engine for MTP winners); `--write` stores the winner in the model TOML.
 - `python -m llamactl build REF` / `builds`: other llama.cpp revisions; `--build SPEC` on sweep/find/bench.
 - Every command saves `results/<model>/<UTC>-<kind>.json` with build/GPU evidence.
 - `python run.py --model MODEL`: start a config (native; `--container` for images).
@@ -38,7 +38,7 @@ Plan and progress: `docs/plan-fit-finder.md`.
 - **`flash_attn`**: keep `"on"`.
 - **`parallel`**: each slot adds a full KV cache.
 - **`cram`**: CPU RAM prompt cache; no VRAM cost.
-- **`spec_type = "draft-mtp"`**: MTP draft decoding, ~1.7x decode on MTP checkpoints; loads the MTP layer weights (~0.6 GiB, keep them on the GPU) and a draft context with f16 KV by default (`-ctkd`/`-ctvd`). `llama-fit-params` sees neither; `plan`'s fixed 0.75 GiB margin is short at large contexts.
+- **`spec_type = "draft-mtp"`**: MTP draft decoding; the gain depends on draft acceptance, not a fixed factor: up to ~2x generation when acceptance is high (repetitive or predictable output, e.g. code or structured text), small or negative when it is low (measured on book text (Qwen3.6-35B-A3B-MTP, b13022, 32k, `n_cpu_moe = 36`): +25% at depth 0 (67% acceptance), about +1% at 16k greedy (41%), and −10% at 16k with the config's samplers (31%); time it with `llamactl bench`). Loads the MTP layer weights (~0.6 GiB, keep them on the GPU) and a draft context with f16 KV by default (`-ctkd`/`-ctvd`). `llama-fit-params` sees neither; `plan`'s fixed 0.75 GiB margin is short at large contexts.
 - **`load_mode`**: replaces the removed `--no-mmap` (`load_mode = "none"`).
 
 ## Critical Gotchas

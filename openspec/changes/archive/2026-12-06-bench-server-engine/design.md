@@ -17,7 +17,11 @@ See proposal.md for why. Relevant current state:
   llama-bench directly.
 
 The spike measured on b13022, 32k context, `n_cpu_moe = 36`, greedy, using
-`/completion` with token arrays (`timings.cache_n` is the reused prefix):
+`/completion` with token arrays (`timings.cache_n` is the reused prefix).
+These numbers are unreproducible: the spike's prompt text and script were not
+recorded and no result file exists. Treat them as indicative only; the
+reproducible measurements are the committed results cited in
+`docs/plan-fit-finder.md` (Progress).
 
 | request | prompt_n | cache_n | result |
 |---|---:|---:|---|
@@ -60,8 +64,17 @@ each depth `d` in ascending order:
    `timings`: pp from `prompt_per_second` over `prompt_n` (expected N), tg from
    `predicted_per_second`, acceptance from `draft_n_accepted / draft_n`, and the
    cache check from `cache_n`.
-3. **Repeat** the measure request for `--reps` > 1. The checkpoint rollback makes
-   repeats cheap, as row 3 of the spike shows.
+3. **Repeat** for `--reps` > 1: each repetition re-sends the warm request
+   `T[0:d]` first, then the measure request. At depth 0 a repeat is sent with
+   `cache_prompt: false`. A pp sample counts only when `prompt_n == N`.
+
+   *Changed during implementation.* The plan was to repeat the identical
+   measure request. Row 3 of the spike shows why that doesn't work: an identical
+   repeat reprocesses only about 4 tokens, so its `prompt_per_second` times 4
+   tokens, not `pp<N>`, and a mean ± stddev over reps would mix the two.
+   Re-warming makes every repetition process N new tokens on top of d cached
+   ones. If the server can't roll back to d, decision 2's guard (`prompt_n` > N
+   or `cache_n` < d) marks the row `cache miss` instead of reporting a wrong pp.
 4. **Snapshot** VRAM/GTT (fdinfo) after the measure request.
 
 Depth 0 skips the warm step. The next depth's warm request diverges from the
@@ -110,14 +123,15 @@ commentary. Those three stay listed so they're easy to fetch for later
 experiments.
 
 At first use, the server engine looks for each book in `public-domain/`
-(git-ignored), using a file named by eBook id. It downloads any missing book from
-its URL and prints what it fetches. It then checks the body hash and builds the
-filler in memory: concatenated bodies, with the Gutenberg header and license
-removed. A hash mismatch is a warning, not an error: the run continues, but the
-result records the mismatch. Every result records the filler's sha256, so two
-runs are comparable only when it matches. With no network and no cached copy,
-the server engine fails before launching the server, naming the missing URLs.
-Depths beyond the filler's length repeat it from the start and set
+(git-ignored), using a file named by eBook id; a copy saved there by hand under
+another name is also found by the eBook id in its Gutenberg header. It downloads
+any missing book from its URL and prints what it fetches. It then checks the body
+hash and builds the filler in memory: concatenated bodies, with the Gutenberg
+header and license removed. A hash mismatch is a warning, not an error: the run
+continues, but the result records the mismatch. Every result records the filler's
+sha256, so two runs are comparable only when it matches. With no network and no
+cached copy, the server engine fails before launching the server, naming the
+missing URLs. Depths beyond the filler's length repeat it from the start and set
 `filler_wrapped` on the row.
 
 *Alternatives:*
@@ -143,9 +157,11 @@ Default depths are 0, then 16k, 32k, 64k and so on while below the cap, plus the
 cap itself. The cap is `int(0.8 × granted_ctx) − N − M`. For a 262k config that
 gives 0, 16k, 32k, 64k, 128k and about 209k. Because of decision 1, prefill costs
 about the deepest depth once. On this machine that's still tens of minutes for
-large contexts. The run prints its depth plan and the estimated prefill before
-starting. `--depths` overrides it. `find` uses the same default, and its existing
-`--depths` / `--no-bench` flags shorten it.
+large contexts. Before starting, the run prints its depth plan and the prefill
+it implies in tokens; after depth 0 it prints an estimated prefill time, based on
+the measured depth-0 prefill speed (no speed is known before that). `--depths`
+overrides it. `find` uses the same default, and its existing `--depths` /
+`--no-bench` flags shorten it.
 
 `granted_ctx` comes from `/props` after launch, as in `sweep`, because the server
 may grant less than requested.
@@ -181,10 +197,12 @@ may grant less than requested.
   cache misses instead of reporting wrong pp. A regression shows up as a row
   flag, not as silent wrong numbers.
 - [Long default runs for large contexts (tens of minutes)] → Print the depth plan
-  and estimated time before starting. Ctrl-C stops the server, as `sweep` does,
-  and keeps the rows measured so far. `--depths` shortens the run.
-- [Filler tokenization of ~1.1 MB at each start takes a few seconds] →
-  Acceptable. Tokenize only up to the deepest depth + N + M.
+  and its prefill tokens before starting, and an estimated time after depth 0.
+  Ctrl-C stops the server, as `sweep` does, and keeps the rows measured so far.
+  `--depths` shortens the run.
+- [Filler tokenization at each start] → The whole filler (2.6 MB) is tokenized
+  once per run: 0.5 s on b13022. Every result records the token count
+  (`filler.tokens`), and the token ids don't depend on the depths run.
 - [Greedy acceptance differs from real use] → Label the sampler mode in every
   output. `--samplers config` gives the realistic number.
 - [A deep fill shows GPU memory growth or GTT spill] → The per-depth VRAM/GTT
@@ -194,6 +212,14 @@ may grant less than requested.
   and the result's filler hash keeps comparisons honest. A removed URL means
   re-pinning to a mirror. The books are public domain, so any faithful copy
   works.
+- [Re-warmed repetitions may not resume exactly at d] → **Settled by 6.1 on
+  b13022 (2026-12-06): they do.** The re-warm needs a context checkpoint at or
+  before d. With `--samplers config` (3 reps) at depths 0 and 16384, the
+  per-repetition counts were `prompt_n` [512, 512, 512] / `cache_n` [0, 0, 0] at
+  depth 0 and `prompt_n` [512, 512, 512] / `cache_n` [16384, 16384, 16384] at
+  16384, with no flags. If a later llama.cpp breaks this, decision 2's guard
+  flags the row `cache miss`; the fallbacks would be to accept `prompt_n`
+  slightly above N, or to take pp from the first repetition only.
 - [First run needs network] → It's a one-off ~3 MB download, cached in
   `public-domain/`. A user can also drop the files there by hand.
 

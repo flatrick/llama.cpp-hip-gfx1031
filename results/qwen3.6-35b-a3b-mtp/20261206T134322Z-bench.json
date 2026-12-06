@@ -1,0 +1,124 @@
+{
+  "model": "qwen3.6-35b-a3b-mtp",
+  "kind": "bench",
+  "time_utc": "2026-12-06T13:43:22.888147+00:00",
+  "environment": {
+    "kernel": "7.3.6-arch1-2",
+    "rocm": "10.2.0",
+    "llama_server": "/usr/bin/llama-server",
+    "llama_build": "13022",
+    "llama_commit": "986cb96a8d",
+    "gfx_targets": "gfx1031"
+  },
+  "gpu_before": {
+    "vram_used_gib": 0.7460517883300781,
+    "vram_total_gib": 11.984375,
+    "gtt_used_gib": 0.07844161987304688,
+    "card": "card1"
+  },
+  "backend": "rocm",
+  "mode": "native",
+  "settings": {
+    "ctx_size": 32768,
+    "batch_size": 1024,
+    "ubatch_size": 256,
+    "n_gpu_layers": -1,
+    "n_cpu_moe": 36,
+    "parallel": 1,
+    "flash_attn": "on",
+    "no_mmproj": true,
+    "jinja": true,
+    "cram": 2048,
+    "top_k": 20,
+    "top_p": 0.95,
+    "temp": 1.0,
+    "presence_penalty": 1.5,
+    "reasoning": "auto",
+    "no_prefill_assistant": true,
+    "min_p": 0.0,
+    "repeat_penalty": 1.0,
+    "spec_type": "draft-mtp",
+    "spec_draft_n_max": 2,
+    "cache_type_k": "q8_0",
+    "cache_type_v": "q8_0",
+    "load_mode": "none"
+  },
+  "engine": "server",
+  "samplers": "greedy",
+  "reps": 1,
+  "rows": [
+    {
+      "variant": "settings",
+      "depth": 0,
+      "n_prompt": 512,
+      "n_gen": 128,
+      "n_cpu_moe": 36,
+      "type_k": "q8_0",
+      "type_v": "q8_0",
+      "reps": 1,
+      "prompt_n": 512,
+      "cache_n": 0,
+      "pp_tps": 205.8614214891983,
+      "pp_stddev": 0.0,
+      "tg_tps": 38.2174882022313,
+      "tg_stddev": 0.0,
+      "draft_n": 108,
+      "draft_n_accepted": 72,
+      "vram_gib": 6.269115447998047,
+      "gtt_gib": 0.01961517333984375,
+      "cache_miss": false,
+      "filler_wrapped": false,
+      "error": null,
+      "rep_prompt_n": [
+        512
+      ],
+      "rep_cache_n": [
+        0
+      ],
+      "acceptance": 0.6666666666666666,
+      "flags": []
+    }
+  ],
+  "variants": [
+    {
+      "label": "settings",
+      "settings": {
+        "ctx_size": 32768,
+        "batch_size": 1024,
+        "ubatch_size": 256,
+        "n_gpu_layers": -1,
+        "n_cpu_moe": 36,
+        "parallel": 1,
+        "flash_attn": "on",
+        "no_mmproj": true,
+        "jinja": true,
+        "cram": 2048,
+        "top_k": 20,
+        "top_p": 0.95,
+        "temp": 1.0,
+        "presence_penalty": 1.5,
+        "reasoning": "auto",
+        "no_prefill_assistant": true,
+        "min_p": 0.0,
+        "repeat_penalty": 1.0,
+        "spec_type": "draft-mtp",
+        "spec_draft_n_max": 2,
+        "cache_type_k": "q8_0",
+        "cache_type_v": "q8_0",
+        "load_mode": "none"
+      },
+      "granted_ctx": 32768,
+      "depths": [
+        0
+      ],
+      "load_s": 28.140761685999678,
+      "error": null
+    }
+  ],
+  "filler": {
+    "sha256": "8839d06271277f1aab5c320947bd00d870a36a489731e08cc6c3a588beba0931",
+    "mismatches": [],
+    "tokens": 662044
+  },
+  "interrupted": false
+}

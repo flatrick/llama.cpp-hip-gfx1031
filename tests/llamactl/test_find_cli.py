@@ -19,6 +19,7 @@ from llamactl.core.lifecycle import ServerInfo, ServerState
 from llamactl.core.machine import GpuMem
 from llamactl.core.monitor import VramSnapshot
 from llamactl.core.project import Projector
+from tests.llamactl.test_serverbench import FILLER
 
 GIB = 1024 * 1024
 MODEL_TOML = """\
@@ -49,6 +50,7 @@ class Server:
         self.cur: dict[str, Any] = {}
         self.launched: list[dict[str, Any]] = []
         self.probes = 0
+        self.completions: list[dict[str, Any]] = []
 
     def env(self) -> sw.SweepEnv:
         return sw.SweepEnv(
@@ -74,18 +76,28 @@ class Server:
     def http(self, url: str, payload: Any, timeout: float) -> Any:
         if url.endswith("/props"):
             return {"default_generation_settings": {"n_ctx": self.cur["ctx_size"]}}
+        if url.endswith("/tokenize"):  # bench server engine: one token per character
+            return {"tokens": [ord(c) for c in payload["content"]]}
+        if url.endswith("/completion"):  # bench server engine: perfect prefix reuse
+            self.completions.append(payload)
+            n = len(payload["prompt"])
+            depth = n - 512 if payload["n_predict"] > 1 else n
+            return {"timings": {"prompt_n": n - depth, "cache_n": depth,
+                                "prompt_per_second": 190.0, "predicted_per_second": 40.9,
+                                "draft_n": 107, "draft_n_accepted": 73}}
         return {"timings": {"prompt_n": 2100, "prompt_per_second": 500.0,
                             "predicted_per_second": 30.0}}
 
 
-def _setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, budget_gib: float) -> tuple[Path, Server]:
+def _setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, budget_gib: float,
+           extra: dict[str, Any] | None = None) -> tuple[Path, Server]:
     cfg_path = tmp_path / "m.toml"
     cfg_path.write_text(MODEL_TOML)
     model = load_model(cfg_path)
     gguf = tmp_path / "m.gguf"
     gguf.write_bytes(b"GGUF")
     facts = ModelFacts(gguf, "x", "M", 41, 262144, 256, 8, 0, 4, 1)
-    settings = {**model.settings, **model.backends["rocm"]}
+    settings = {**model.settings, **model.backends["rocm"], **(extra or {})}
     server = Server()
     monkeypatch.setattr(find_cli, "load_model_context",
                         lambda a, r: ModelContext(tmp_path, GlobalConfig(), model, "rocm", settings))
@@ -98,6 +110,7 @@ def _setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, budget_gib: float) -
     monkeypatch.setattr(find_cli.sw, "make_env", lambda **kw: server.env())
     monkeypatch.setattr(find_cli.results_store, "evidence", lambda gpu=None: {"environment": {}})
     monkeypatch.setattr(find_cli.shutil, "which", lambda n: "/usr/bin/llama-bench")
+    monkeypatch.setattr(find_cli, "load_filler", lambda root: FILLER)
 
     def fake_bench(binary: str, g: str, argv: list[str], *, backend: str) -> Iterator[bn.BenchRow]:
         yield bn.BenchRow("tg", 0, 128, 0, 31.0, 0.5, 33, "q8_0", "q8_0", "13022 (x)")
@@ -129,6 +142,37 @@ def test_find_moe_steps_up_past_optimistic_projection_and_writes(monkeypatch, tm
     doc = json.loads(next((tmp_path / "results" / "m").glob("*-find.json")).read_text())
     assert doc["winner"] == {"ctx_size": 65536, "n_cpu_moe": 31}
     assert len(doc["arms"]) == len(server.launched) and doc["bench"][0]["tps"] == 31.0
+
+
+def test_find_mtp_winner_is_timed_through_the_server(monkeypatch, tmp_path, capsys) -> None:
+    _, server = _setup(monkeypatch, tmp_path, 8.7, {"spec_type": "draft-mtp"})
+    called: list[str] = []
+    monkeypatch.setattr(find_cli.bn, "run_bench", lambda *a, **k: called.append("llama-bench"))
+    assert find_cli.run(_args(tmp_path, depths=[0, 16384])) == 0
+    out = capsys.readouterr().out
+    assert called == []                                       # llama-bench not used
+    assert "engine: server · samplers: greedy" in out and "73/107 68%" in out
+    bench = server.launched[-1]                               # the speed launch
+    assert bench["n_cpu_moe"] == 31 and bench["parallel"] == 1
+    assert bench["spec_type"] == "draft-mtp"
+    doc = json.loads(next((tmp_path / "results" / "m").glob("*-find.json")).read_text())
+    assert doc["bench_engine"] == "server"
+    assert [r["depth"] for r in doc["bench"]] == [0, 16384]
+    assert doc["bench"][1]["prompt_n"] == 512 and doc["bench"][1]["tg_tps"] == 40.9
+    assert doc["bench_server"]["samplers"] == "greedy"
+
+
+def test_find_plain_winner_records_llama_bench_engine(monkeypatch, tmp_path) -> None:
+    _setup(monkeypatch, tmp_path, 8.7)
+    find_cli.run(_args(tmp_path))
+    doc = json.loads(next((tmp_path / "results" / "m").glob("*-find.json")).read_text())
+    assert doc["bench_engine"] == "llama-bench"
+
+
+def test_find_mtp_no_bench_skips_server_engine(monkeypatch, tmp_path) -> None:
+    _, server = _setup(monkeypatch, tmp_path, 8.7, {"spec_type": "draft-mtp"})
+    find_cli.run(_args(tmp_path, no_bench=True))
+    assert server.completions == []
 
 
 def test_find_without_write_leaves_config(monkeypatch, tmp_path, capsys) -> None:

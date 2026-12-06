@@ -77,6 +77,13 @@ def _default_spawner(cmd: list[str], env_extra: dict[str, str], log_path: Path) 
     return proc.pid
 
 
+def log_tail(text: str, n: int = 12) -> str:
+    """The last `n` non-blank lines of a server log: enough to show why a launch
+    died without dumping the whole load log."""
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    return "\n".join(lines[-n:])
+
+
 def hip_build_has_target(binary: str, target: str = "gfx1031") -> bool:
     """True if the binary or the libggml-hip it links embeds code for `target`.
 

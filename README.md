@@ -34,7 +34,7 @@ python -m llamactl plan  qwen3.6-35b-a3b-mtp            # instant projection (se
 python -m llamactl sweep moe qwen3.6-35b-a3b-mtp \
        --ctx-size 65536 --values 32 31 30 --fill 80     # confirm with real launches
 python -m llamactl bench qwen3.6-35b-a3b-mtp \
-       --n-cpu-moe 30 31 32                             # speed at context depths
+       --n-cpu-moe 30 31 32                             # speed at depths, with MTP
 ```
 
 `plan` costs seconds and loads nothing; `sweep` costs a model load per setting
@@ -172,7 +172,8 @@ Common flags: `--backend`, `--mode`, `--preset`, `--set key=value`,
 `--reserve` / `--budget`, `--no-generate` (memory only), `--prompt-tokens N`,
 `--max-tokens N`, `--load-timeout S`, `--json out.json`, `--no-save`.
 
-**`--fill PCT`** then fills PCT% of the granted context (sized with the
+**`--fill PCT`** then fills PCT% of the granted context with prose from the
+public-domain book filler (see [Filler text](#filler-text); sized with the
 server's `/tokenize`, so it can't overflow) and records, per arm, VRAM, GTT,
 prompt tokens and prefill/generation speed at that depth. GTT growth during
 the fill counts as `spill?`, and fill-time VRAM counts against the budget.
@@ -198,19 +199,73 @@ projection, which unlike `proj` includes an MTP draft context.
 ### `llamactl bench` — speed at context depths
 
 ```bash
-python -m llamactl bench MODEL                          # depths 0 and 32k
-python -m llamactl bench MODEL --depths 0 16384 65536 -r 3
-python -m llamactl bench MODEL --n-cpu-moe 32 34 36     # compare offload in one run
+python -m llamactl bench MODEL                          # engine chosen from the settings
+python -m llamactl bench MODEL --depths 0 16384 65536
+python -m llamactl bench MODEL --n-cpu-moe 32 34 36     # compare offload values
 python -m llamactl bench MODEL --cache f16 q8_0         # compare KV types
+python -m llamactl bench MODEL --samplers config        # the model's samplers, 3 reps
+python -m llamactl bench MODEL --engine llama-bench     # an MTP model without MTP
 ```
 
-Runs `llama-bench` with the model's placement, KV and batch settings and
-prints prefill (`pp`, `-p` prompt tokens, default 512) and generation (`tg`,
-`-n` tokens, default 128) tok/s after `depth` tokens are already in context,
-then a summary per `n_cpu_moe` × KV × depth. Deep tests prefill to the depth
-first and take a while. It measures speed only: llama-bench sizes its context to
-the test, not to `ctx_size`, and has no speculative decoding, so an MTP
-speed-up shows up in `sweep` (`tg t/s`, `draft`) but not here.
+Both engines report prefill (`pp`, `-p` prompt tokens, default 512) and
+generation (`tg`, `-n` tokens, default 128) tok/s at `depth` tokens already in
+context, so their numbers compare. `--engine auto` (the default) picks the
+**server** engine when the resolved settings use speculative decoding
+(`spec_type` other than `none`, or `model_draft`) and **llama-bench**
+otherwise. The output header and the saved result name the engine; result files
+written before the server engine existed count as `llama-bench`.
+
+**Server engine.** Launches `llama-server` once per variant with the model's
+resolved settings (MTP included, configured `ctx_size`, `parallel = 1`), then
+for each depth, ascending, caches `depth` filler tokens and sends `depth + N`
+tokens to `/completion` as a token array. The prompt cache reuses the previous
+depth, so a run pays about the deepest prefill once. Columns: `n_cpu_moe`, KV,
+depth, pp t/s, tg t/s, `accept` (MTP drafts accepted/drafted), the server's
+own VRAM and GTT after the depth, and flags:
+
+- `cache miss`: the server reprocessed the prefix (`prompt_n` > N or
+  `cache_n` < depth); pp is shown as `-`, tg is still valid;
+- `filler_wrapped`: the depth is longer than the filler, which repeats.
+
+Default depths: 0, then 16384 doubling while below `int(0.8 × granted ctx) −
+N − M`, then that cap. The granted context comes from `/props` after launch.
+At 262144 that is 0, 16384, 32768, 65536, 131072 and 209075: tens of minutes
+on this machine, printed as a plan before measuring. `--depths` shortens it.
+`--samplers greedy` (default) sends `temperature: 0` and runs one repetition;
+`--samplers config` uses the samplers the server was launched with and runs
+three, reported as mean ± stddev. `-r` overrides either. `--n-cpu-moe` /
+`--cache` with several values launch once per value (every combination when
+both are given). `--build` / `--binary` pick `llama-server` from the same
+build. Ctrl-C stops the server and saves the rows measured so far.
+
+**llama-bench engine.** Runs `llama-bench` with the model's placement, KV and
+batch settings (default 2 repetitions; depths 0 and 32k, capped below
+`ctx_size`), several `--n-cpu-moe` / `--cache` values in one process, then a
+summary per `n_cpu_moe` × KV × depth. llama-bench sizes its context to the test,
+not to `ctx_size`, and has no speculative decoding, so it shows a model
+without MTP. Running both engines shows what MTP gains or loses per depth. The
+gain depends on draft acceptance: up to about 2x generation when acceptance is
+high (repetitive or predictable output such as code or structured text), small
+or negative when it is low; measured on book text (Qwen3.6-35B-A3B-MTP, b13022, 32k, `n_cpu_moe = 36`): +25% at depth 0 (67% acceptance), about +1% at 16k greedy (41%), and −10% at 16k with the config's samplers (31%).
+
+#### Filler text
+
+Deep prompts (the server engine and `sweep --fill`) are natural prose from
+four public-domain novels, in this order: *Moby Dick*, *Dracula*,
+*Frankenstein* and *Dr. Jekyll and Mr. Hyde*. Project Gutenberg's header and
+license text are removed. `llamactl/data/filler-sources.toml` pins each book
+by its Project Gutenberg URL and the sha256 of its body. The books themselves
+are not committed: on first use they are downloaded into `public-domain/`
+(git-ignored) as `pg<eBook id>.txt`, and copies saved there by hand under
+another name are found by the eBook id in their header. A changed book is a
+warning and is recorded in the result. Every result records the filler's
+sha256, so compare runs only when it matches; today it is
+`8839d06271277f1aab5c320947bd00d870a36a489731e08cc6c3a588beba0931` (2,623,051
+characters, 662,044 tokens with the Qwen3.6-35B-A3B tokenizer: enough for
+default depths at a 262k context without wrapping). Every server-engine run
+records the count as `filler.tokens` in its `-bench.json`; the figure above is
+from `results/qwen3.6-35b-a3b-mtp/20261206T134322Z-bench.json`. Without network and without cached copies, the command fails before
+launching the server and names the missing URLs.
 
 ### `llamactl find` — the whole search in one command
 
@@ -228,8 +283,12 @@ python -m llamactl find MODEL --ctx 65536 --cache q8_0 --write
    not, add layers until one is `ok`. Dense: step the context down. Only `ok`
    counts. `tight`, `over`, `spill?`, `clamped` and `fail` all mean keep looking.
    `--fill PCT` confirms each arm with a nearly full context (slow, safest).
-3. **bench**: llama-bench speed of the winner at depth 0 and 32k (`--depths`,
-   `--no-bench`).
+3. **bench**: speed of the winner with the engine `bench --engine auto` would
+   pick. A winner with speculative decoding (MTP) is timed through
+   `llama-server` with the server engine's summary (greedy, default depths up to
+   80% of the granted context, acceptance per depth); others through llama-bench
+   at depth 0 and 32k. `--depths` shortens either and `--no-bench` skips it. The
+   result records `bench_engine`.
 4. **report**: the winning keys (`ctx_size`, `n_cpu_moe`, and the KV types with
    `--cache`). `--write` stores them in `configs/models/<id>.toml`, keeping
    comments, in the section where each key takes effect: `[backends.<backend>]`
@@ -239,8 +298,9 @@ Measured on b13022, Qwen3.6-35B-A3B-MTP at 64k with a 1.5 GiB reserve, in about
 4.5 minutes:
 - plan suggested `n_cpu_moe = 31`;
 - 31 measured 9.30 GiB (`ok`) and 30 measured 9.84 GiB (`over`);
-- bench at 31: 32.5 t/s generation at depth 0, 29.1 t/s at 32k (without MTP;
-  the sweep measured 40.9 t/s with MTP).
+- llama-bench at 31: 32.5 t/s generation at depth 0, 29.1 t/s at 32k, without
+  MTP. The sweep measured 40.9 t/s with MTP, which is why `find` now times MTP
+  winners with the server engine.
 
 ### Results
 
