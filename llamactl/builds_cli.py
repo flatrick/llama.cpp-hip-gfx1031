@@ -15,7 +15,7 @@ from pathlib import Path
 from llamactl.cli_common import CliError, find_artifact, registry_path
 from llamactl.core.builds import BuildError, BuildRequest, delete_artifact, run_build
 from llamactl.core.config import ConfigError, load_global
-from llamactl.core.registry import load_registry
+from llamactl.core.registry import Artifact, load_registry
 
 TARGETS = ("rocm-native", "vulkan-native", "rocm-image", "vulkan-image")
 _BARE_TAG = re.compile(r"^b\d+$")
@@ -78,10 +78,13 @@ def run_builds_cmd(args: argparse.Namespace) -> int:
         if not artifacts:
             print("no registered builds (create one with `llamactl build <ref>`)")
             return 0
-        print(f"{'target':<14}{'build':<9}{'sha':<14}{'ref':<20}{'built (UTC)':<21}where")
+        def ref_label(a: Artifact) -> str:  # commit:<40 hex> is redundant with the sha column
+            return "commit" if a.requested_ref.startswith("commit:") else a.requested_ref
+        w = max(len("ref"), *(len(ref_label(a)) for a in artifacts)) + 2
+        print(f"{'target':<14}{'build':<9}{'sha':<14}{'ref':<{w}}{'built (UTC)':<21}where")
         for a in sorted(artifacts, key=lambda a: a.built_at):
             print(f"{a.target:<14}{a.build_number or '-':<9}{a.sha[:12]:<14}"
-                  f"{a.requested_ref:<20}{a.built_at[:19]:<21}{a.image_tag or a.binary_path}")
+                  f"{ref_label(a):<{w}}{a.built_at[:19]:<21}{a.image_tag or a.binary_path}")
         return 0
     if not args.spec:
         raise CliError("builds rm needs a build tag, sha prefix or ref")
