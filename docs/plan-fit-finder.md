@@ -124,10 +124,20 @@ the new command on a small model before moving on.
     - VRAM 7.03 GiB vs llama-fit-params 6.19 GiB vs server projection 6.86 GiB;
     - at 14,208 filled tokens: VRAM +0.14 GiB, GTT flat, tg 40 t/s, MTP acceptance 79%.
 
+- **Phase 4** done (2026-12-06):
+  - `llamactl find`: plan → stepwise real confirmation → bench → `--write`;
+  - `llamactl build` / `builds`, and `--build` on sweep/find/bench.
+  - Fixed: native builds were linked against shared libraries in the deleted build directory. They are now static and include llama-bench and llama-fit-params.
+  - Real `find` on Qwen3.6-35B-A3B-MTP at 64k (reserve 1.5 GiB), about 4.5 min:
+    - plan 31 → 31 `ok` (9.30 GiB), 30 `over` (9.84 GiB);
+    - bench: tg 32.5 t/s at 0, 29.1 t/s at 32k without MTP (the sweep measured 40.9 t/s with MTP).
+
 ## Open questions
 
 - How big is the MTP margin at large contexts? At 16k with `n_cpu_moe = 34`:
   - measured VRAM was 0.84 GiB above the llama-fit-params projection;
   - the server's own projection, which includes the MTP draft context, was 0.17 GiB below measured;
   - so the 0.75 GiB margin plus about 0.1 GiB runtime overhead fits at 16k.
-  - Not yet checked: whether the draft context grows with `ctx_size`. Confirm with a 262k sweep.
+  - At 64k with `n_cpu_moe = 31` the gap was 0.94 GiB, so it grows with context and the fixed 0.75 GiB is slightly optimistic there.
+  - `find` corrects for this by measuring.
+  - A 262k measurement would show whether the margin should scale with `ctx_size`.
