@@ -250,6 +250,15 @@ bytes per element`. Both Qwen 35B-A3B models have 1 nextn layer, 2 KV heads and
   measure requests sent together, reporting total and per-request tok/s and
   MTP acceptance. `parallel-slots` only covers this at one depth (the sweep's
   speed request and `--fill`); it leaves `bench` single-slot.
+- **Concurrent speed with code** (decided 2026-12-06). The first `sweep slots`
+  numbers (4 slots: ~42 t/s total, ~10.5 per agent; see the tuning guide) used
+  the book filler, where MTP acceptance is low (~64–68%). Repeat the 1-slot vs
+  2+-slot comparison once the coding-task filler exists (open question below),
+  since MTP helps most on code. Run it with `sweep slots --slots 1 2 4`, with and
+  without `--fill`, and later with `bench` on all slots. Include
+  `spec_draft_n_max` 2, 3 and 4: on book text 2 was fastest (accepted count flat
+  at ~95/160 as drafts grew; tuning guide), and the `agents-4` preset of
+  `qwen4-35b-a3b-mtp` uses 3 as a bet on code that this run must confirm.
 
 ## Open questions
 
@@ -264,6 +273,7 @@ bytes per element`. Both Qwen 35B-A3B models have 1 nextn layer, 2 KV heads and
   licensed source code as context, plus a request to write or change code. Then
   run `bench` at the same depths with both fillers, server engine against
   llama-bench, to see whether MTP reaches its high-acceptance case (up to ~2x).
+  The concurrent-slot comparison (Later changes) depends on this filler.
 - Does MTP acceptance fall with depth, or with the text? The book runs measured
   depth 0 and 16k after different passages, so the drop from 67% to 41% may come
   from either. Control: generate after the same passage at different depths, e.g.

@@ -266,6 +266,26 @@ One example, measured on book text (Qwen3.6-35B-A3B-MTP, b13022, 32k, `n_cpu_moe
 column and `bench` per depth. Other types: `none`, `draft-simple`,
 `draft-eagle3`, `draft-dflash`, `draft-dspark`, `ngram-*`.
 
+**Draft length** (`spec_draft_n_max`, llama-server default 3). Each step yields
+at most n + 1 tokens, so going from 2 to 3 can gain at most about a third, and
+only when the third drafted token is often right. On book text it isn't
+(Qwen4-35B-A3B-MTP, b13022, `n_cpu_moe = 34`, 32k per slot, greedy, 160
+generated tokens per request, one run each):
+
+| `spec_draft_n_max` | 1 slot tg | accepted/drafted | 4 slots total decode | 4-slot accepted/drafted |
+|---|---|---|---|---|
+| 2 | 39.7 t/s | 93/130 | 44.2 t/s | 370/529 |
+| 3 | 37.9 t/s | 98/179 | 39.0 t/s | 385/747 |
+| 4 | 33.1 t/s | 99/234 | 34.4 t/s | 369/1050 |
+
+The accepted count stays at about 95 of 160 tokens; only the rejected drafts
+grow, so read the accepted count, not the acceptance percentage. VRAM does not
+change. Whether 3 or 4 pays off on code is not measured yet. The model config
+keeps 2 and its `agents-4` preset uses 3 as a bet on code. Evidence:
+`results/qwen4-35b-a3b-mtp/20261206T173631Z-sweep-slots.json` (n = 2),
+`…173807Z…` (n = 3), `…173946Z…` (n = 4); re-derive with
+`python -m llamactl sweep slots qwen4-35b-a3b-mtp --slot-ctx 32768 --slots 1 4 --layout split --set spec_draft_n_max=N`.
+
 It costs VRAM in three places, all of which `llama-fit-params` misses:
 
 - **The MTP (nextn) layer weights**, loaded only with `draft-mtp`. That's about

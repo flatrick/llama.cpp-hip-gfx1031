@@ -1,0 +1,221 @@
+{
+  "model": "qwen4-35b-a3b-mtp",
+  "kind": "slots",
+  "time_utc": "2026-12-06T17:38:07.338764+00:00",
+  "environment": {
+    "kernel": "7.3.6-arch1-2",
+    "rocm": "10.2.0",
+    "llama_server": "/usr/bin/llama-server",
+    "llama_build": "13022",
+    "llama_commit": "986cb96a8d",
+    "gfx_targets": "gfx1031"
+  },
+  "gpu_before": {
+    "vram_used_gib": 0.4511604309082031,
+    "vram_total_gib": 11.984375,
+    "gtt_used_gib": 0.12409210205078125,
+    "card": "card1"
+  },
+  "backend": "rocm",
+  "mode": "native",
+  "budget_gib": 10.033214569091797,
+  "reserve_gib": 1.5,
+  "fill_pct": null,
+  "filler_sha256": null,
+  "slot_ctx": 32768,
+  "settings": {
+    "ctx_size": 130048,
+    "batch_size": 1024,
+    "ubatch_size": 256,
+    "n_cpu_moe": 34,
+    "parallel": 1,
+    "flash_attn": "on",
+    "no_mmproj": true,
+    "jinja": true,
+    "cram": 2048,
+    "top_k": 20,
+    "top_p": 0.8,
+    "temp": 0.7,
+    "presence_penalty": 1.5,
+    "reasoning": "auto",
+    "no_prefill_assistant": true,
+    "min_p": 0.0,
+    "repeat_penalty": 1.0,
+    "spec_type": "draft-mtp",
+    "spec_draft_n_max": 3,
+    "cache_type_k": "q8_0",
+    "cache_type_v": "q8_0",
+    "load_mode": "none"
+  },
+  "arms": [
+    {
+      "label": "1 split",
+      "settings": {
+        "ctx_size": 32768,
+        "batch_size": 1024,
+        "ubatch_size": 256,
+        "n_cpu_moe": 34,
+        "parallel": 1,
+        "flash_attn": "on",
+        "no_mmproj": true,
+        "jinja": true,
+        "cram": 2048,
+        "top_k": 20,
+        "top_p": 0.8,
+        "temp": 0.7,
+        "presence_penalty": 1.5,
+        "reasoning": "auto",
+        "no_prefill_assistant": true,
+        "min_p": 0.0,
+        "repeat_penalty": 1.0,
+        "spec_type": "draft-mtp",
+        "spec_draft_n_max": 3,
+        "cache_type_k": "q8_0",
+        "cache_type_v": "q8_0",
+        "load_mode": "none",
+        "kv_unified": false,
+        "no_kv_unified": true,
+        "verbosity": 4
+      },
+      "ok": true,
+      "error": null,
+      "load_s": 18.200911769999948,
+      "requested_ctx": 32768,
+      "granted_ctx": 32768,
+      "slots": 1,
+      "vram_gib": 7.330745697021484,
+      "gtt_gib": 0.01961517333984375,
+      "gpu_free_gib": 4.145637512207031,
+      "estimate_gib": 6.4462890625,
+      "prompt_n": 1949,
+      "prompt_tps": 250.51268983662692,
+      "gen_tps": 37.906638096028246,
+      "draft": "98/179",
+      "concurrent": null,
+      "fill_tokens": null,
+      "fill_vram_gib": null,
+      "fill_gtt_gib": null,
+      "fill_pp_tps": null,
+      "fill_tg_tps": null,
+      "fill_error": null,
+      "fill_concurrent": null,
+      "facts": {
+        "offloaded": [
+          42,
+          42
+        ],
+        "model_mib": {
+          "ROCm0": 6262.7,
+          "ROCm_Host": 17300.81,
+          "CPU_Mapped": 10986.57
+        },
+        "kv_mib": {
+          "ROCm0": 505.0
+        },
+        "compute_mib": {
+          "ROCm0": 529.55,
+          "ROCm_Host": 43.55
+        },
+        "rs_mib": {
+          "ROCm0": 69.81
+        },
+        "fit_failure": null,
+        "fit_ctx_reduced": null,
+        "server_projected_mib": 7313
+      },
+      "verdict": "ok",
+      "clamped": false,
+      "target_ctx": 32768
+    },
+    {
+      "label": "4 split",
+      "settings": {
+        "ctx_size": 131072,
+        "batch_size": 1024,
+        "ubatch_size": 256,
+        "n_cpu_moe": 34,
+        "parallel": 4,
+        "flash_attn": "on",
+        "no_mmproj": true,
+        "jinja": true,
+        "cram": 2048,
+        "top_k": 20,
+        "top_p": 0.8,
+        "temp": 0.7,
+        "presence_penalty": 1.5,
+        "reasoning": "auto",
+        "no_prefill_assistant": true,
+        "min_p": 0.0,
+        "repeat_penalty": 1.0,
+        "spec_type": "draft-mtp",
+        "spec_draft_n_max": 3,
+        "cache_type_k": "q8_0",
+        "cache_type_v": "q8_0",
+        "load_mode": "none",
+        "kv_unified": false,
+        "no_kv_unified": true,
+        "verbosity": 4
+      },
+      "ok": true,
+      "error": null,
+      "load_s": 18.192232543999125,
+      "requested_ctx": 131072,
+      "granted_ctx": 32768,
+      "slots": 4,
+      "vram_gib": 9.143306732177734,
+      "gtt_gib": 0.01961517333984375,
+      "gpu_free_gib": 2.3247909545898438,
+      "estimate_gib": 7.9365234375,
+      "prompt_n": null,
+      "prompt_tps": 90.19293078688426,
+      "gen_tps": 39.036925938950894,
+      "draft": "385/747",
+      "concurrent": {
+        "requests": 4,
+        "tokens": 640,
+        "wall_s": 45.16117724800279,
+        "e2e_tps": 14.171464053858415,
+        "decode_tps": 39.036925938950894,
+        "tg_min": 5.449784044595273,
+        "tg_mean": 9.759231484737724,
+        "pp_mean": 90.19293078688426,
+        "draft": "385/747",
+        "prompt_n_min": 1957
+      },
+      "fill_tokens": null,
+      "fill_vram_gib": null,
+      "fill_gtt_gib": null,
+      "fill_pp_tps": null,
+      "fill_tg_tps": null,
+      "fill_error": null,
+      "fill_concurrent": null,
+      "facts": {
+        "offloaded": [
+          42,
+          42
+        ],
+        "model_mib": {
+          "ROCm0": 6262.7,
+          "ROCm_Host": 17300.81,
+          "CPU_Mapped": 10986.57
+        },
+        "kv_mib": {
+          "ROCm0": 2020.0
+        },
+        "compute_mib": {
+          "ROCm0": 726.17,
+          "ROCm_Host": 83.78
+        },
+        "rs_mib": {
+          "ROCm0": 279.24
+        },
+        "fit_failure": null,
+        "fit_ctx_reduced": null,
+        "server_projected_mib": 9167
+      },
+      "verdict": "ok",
+      "clamped": false,
+      "target_ctx": 32768
+    }
+  ]
+}
