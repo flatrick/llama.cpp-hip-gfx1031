@@ -25,7 +25,7 @@ The probe cited by this change is force-added in the commit that adds the change
 
 ## 5. Docs
 
-- [ ] 5.1 README (`--filler`, `--draft`, `--thinking`), AGENTS.md tools lines, `openspec/config.yaml` context; tuning guide: MTP on code with the probe table and its evidence path, and the verify-cost observation marked as a hypothesis; plan: update the open question "How does MTP do on a coding task?" with what the probe answered and what remains; verify `python -m llamactl bench --help` and `sweep moe --help` show the options
+- [ ] 5.1 README (`--filler`, `--draft`, `--thinking`), AGENTS.md tools lines, `openspec/config.yaml` context; tuning guide: MTP on code with the probe table and its evidence path, and the dense control (step cost about equal on both models, the draft-tokens-in-sequence explanation marked as a hypothesis); plan: update the open question "How does MTP do on a coding task?" with what the probe answered and what remains; verify `python -m llamactl bench --help` and `sweep moe --help` show the options
 
 ## 6. Integration on the GPU
 
@@ -35,4 +35,4 @@ The probe cited by this change is force-added in the commit that adds the change
 ## Workflow follow-up
 
 - Run `openspec validate code-filler --strict`, then archive the change after review.
-- Later, without code changes: a dense MTP model fully in VRAM as the control for the verify-cost hypothesis (`bench --filler code --draft 0 2 3`).
+- Later, without code changes: `bench qwen3.5-9b-mtp --filler code --draft 0 2 3 4` to see whether the dense model's high acceptance holds at depth.

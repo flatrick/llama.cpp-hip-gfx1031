@@ -26,6 +26,13 @@ Findings that shape the design:
   yields ~2.7 tokens per verify step but runs 1.55× faster than no MTP, so a
   verify step costs ~1.75× a plain step here. A no-MTP baseline is needed to
   state the gain at all, hence `--draft 0`.
+- Control on a dense model fully on the GPU (qwen3.5-9b-mtp, same probe,
+  `results/qwen3.5-9b-mtp/20261206T191500Z-probe-code-tasks.txt`): the step cost
+  is about the same (1.64× at n = 2, 2.0× at n = 3, 2.4× at n = 4 for edits), so
+  the CPU-side experts are not the main cost. It grows by ~0.4× per drafted
+  token on both models (hypothesis: the draft tokens are produced one after
+  another). The dense model gains more (1.8–1.96× on edits) mainly because it
+  accepts more (99% vs 87%).
 
 Current code: `core/filler.py` builds the book filler (manifest, cache dir,
 download, body hash); `serverbench` tokenizes the whole filler once and takes
@@ -44,9 +51,8 @@ prefixes (`take`); `sweep._measure_fill` uses `text_prefix` + `FILL_QUESTION`;
 - `bench` on all slots (separate later change).
 - Thinking in `bench`: raw `/completion` applies no chat template, so there is
   no thinking to switch.
-- Choosing a dense MTP model. A dense model fully in VRAM is the planned control
-  for the verify-cost finding above (decided to try, 2026-12-06); it needs only
-  a model config and `bench --filler code --draft 0 2 3`, no code here.
+- Choosing models. The dense control (`qwen3.5-9b-mtp`) needs only its model
+  config; deeper runs on it use `bench --filler code --draft 0 2 3 4`.
 
 ## Decisions
 
