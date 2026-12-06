@@ -104,7 +104,7 @@ def format_row(r: sw.ArmResult) -> str:
         n, total = r.facts.offloaded
         if n < total:
             notes.append(f"only {n}/{total} layers on GPU")
-    if r.facts.fit_failure:
+    if r.facts.fit_failure and not r.fit_skipped:
         notes.append(f"fit warning: {r.facts.fit_failure}")
     if notes:
         cells += "  (" + "; ".join(notes) + ")"

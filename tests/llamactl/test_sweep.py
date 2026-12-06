@@ -11,6 +11,7 @@ from llamactl.core import sweep as sw
 from llamactl.core.lifecycle import ServerInfo, ServerState
 from llamactl.core.monitor import VramSnapshot
 from llamactl.cli_common import parse_set as _parse_set
+from llamactl.sweep_cli import format_row
 
 GIB = sw.GIB_KIB
 
@@ -302,6 +303,25 @@ def test_fit_probe_reports_fit_failure_verdict() -> None:
     assert "ctx_size" not in fake.launched[0] and "n_gpu_layers" not in fake.launched[0]
     assert r.requested_ctx is None and r.granted_ctx == 32768
     assert r.verdict == "fit-failed"
+
+
+def test_fit_switched_off_by_the_arms_own_n_cpu_moe_is_not_fit_failed() -> None:
+    # verbatim warning from a native sweep moe of qwen4-35b-a3b-mtp
+    log = (LOAD_LOG + "W common_fit_params: failed to fit params to free device memory: "
+           "model_params::tensor_buft_overrides already set by user, abort\n")
+    fake = FakeEnv(lambda s: {"vram": 8.0, "granted": s["ctx_size"], "log": log})
+    [r] = sw.run_arms(fake.env(), {}, sw.moe_arms([34], 131072, floor=False), 8080, _opts())
+    assert r.fit_skipped and r.verdict == "ok"
+    assert "fit warning" not in format_row(r)
+
+
+def test_already_set_without_a_blocking_key_is_still_fit_failed() -> None:
+    log = LOAD_LOG + ("failed to fit params to free device memory: "
+                      "n_gpu_layers already set by user to 999, abort\n")
+    fake = FakeEnv(lambda s: {"vram": 8.0, "granted": 32768, "log": log})
+    [r] = sw.run_arms(fake.env(), {"n_gpu_layers": 999}, [sw.fit_arm(1024, 4096)], 8080,
+                      _opts())
+    assert not r.fit_skipped and r.verdict == "fit-failed"
 
 
 def test_results_to_json_roundtrips() -> None:

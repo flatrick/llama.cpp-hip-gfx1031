@@ -79,6 +79,10 @@ FIT_BLOCKING_KEYS: tuple[str, ...] = (
     "tensor_split",
 )
 
+# fit.cpp's abort reason when a blocking key is set, e.g.
+# "model_params::tensor_buft_overrides already set by user, abort".
+FIT_SKIPPED_MARK = "already set by user"
+
 CODE_PROMPT = (
     "Write a Python function `merge_spans(spans)` that merges overlapping "
     "(start, end) integer tuples and returns them sorted. Output only code."
@@ -276,6 +280,13 @@ class ArmResult:
         return (self.requested_ctx is not None and self.granted_ctx is not None
                 and self.granted_ctx < self.requested_ctx)
 
+    @property
+    def fit_skipped(self) -> bool:
+        """--fit switched itself off because the arm pins what it would size
+        ("... already set by user ..., abort"). Intended in ctx/moe sweeps, not a failure."""
+        return (self.facts.fit_failure is not None
+                and FIT_SKIPPED_MARK in self.facts.fit_failure
+                and any(k in self.settings for k in FIT_BLOCKING_KEYS))
 
 
 @dataclass
@@ -421,7 +432,7 @@ def run_arm(
 def classify(result: ArmResult, opts: SweepOptions, gtt_floor: float | None) -> str:
     if not result.ok:
         return "fail"
-    if result.facts.fit_failure:
+    if result.facts.fit_failure and not result.fit_skipped:
         return "fit-failed"
     if result.clamped:
         return "clamped"

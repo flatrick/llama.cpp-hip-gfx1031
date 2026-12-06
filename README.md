@@ -186,7 +186,7 @@ Filling a 262k context takes many minutes per arm; set `--fill-timeout`.
 | `over` | the server's VRAM exceeds the budget |
 | `spill?` | GTT grew more than 0.25 GiB over the sweep's lowest reading; VRAM plateaus when allocations spill, so VRAM alone can't show it |
 | `clamped` | granted context < requested; excluded from the line fit (rounding up to a multiple of 256 is not a clamp) |
-| `fit-failed` | llama.cpp's `--fit` failed; it only *warns* and carries on |
+| `fit-failed` | llama.cpp's `--fit` failed; it only *warns* and carries on (not counted when the arm itself sets `n_cpu_moe`, `n_gpu_layers` etc. and `--fit` reports "already set by user") |
 | `fail` | did not load; the server log tail is shown |
 
 Guards: it refuses to start if anything already answers on the port (a foreign
