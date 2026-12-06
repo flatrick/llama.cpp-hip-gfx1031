@@ -203,14 +203,14 @@ may grant less than requested.
   and the result's filler hash keeps comparisons honest. A removed URL means
   re-pinning to a mirror. The books are public domain, so any faithful copy
   works.
-- [Re-warmed repetitions may not resume exactly at d] → **Open question for the
-  GPU validation (6.x).** The re-warm needs a context checkpoint at or before d.
-  If llama.cpp's checkpoint for the warm prompt lands a few tokens before d (the
-  spike's identical repeat reprocessed 4 tokens), each re-warmed measure
-  processes N + a few tokens, and the row is flagged `cache miss` with no pp.
-  The default greedy mode (1 rep) isn't affected. If 6.x shows this, the options
-  are to accept `prompt_n` slightly above N, or to take pp from the first
-  repetition only and aggregate tg over all of them.
+- [Re-warmed repetitions may not resume exactly at d] → **Settled by 6.1 on
+  b13022 (2026-12-06): they do.** The re-warm needs a context checkpoint at or
+  before d. With `--samplers config` (3 reps) at depths 0 and 16384, the
+  per-repetition counts were `prompt_n` [512, 512, 512] / `cache_n` [0, 0, 0] at
+  depth 0 and `prompt_n` [512, 512, 512] / `cache_n` [16384, 16384, 16384] at
+  16384, with no flags. If a later llama.cpp breaks this, decision 2's guard
+  flags the row `cache miss`; the fallbacks would be to accept `prompt_n`
+  slightly above N, or to take pp from the first repetition only.
 - [First run needs network] → It's a one-off ~3 MB download, cached in
   `public-domain/`. A user can also drop the files there by hand.
 

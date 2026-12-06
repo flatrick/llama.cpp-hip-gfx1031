@@ -138,7 +138,24 @@ the new command on a small model before moving on.
   - `--samplers greedy|config`; default depths 0, 16k doubling up to 80% of the granted context;
   - `find` step 3 uses the same engine choice and records `bench_engine`;
   - `sweep --fill` and the server engine fill with public-domain novels (`llamactl/data/filler-sources.toml`), not the repeated sentence.
-  - Still to do on the GPU: the filler's token count, and server vs llama-bench curves on Qwen3.6-35B-A3B-MTP.
+  - Filler: 662,044 tokens with the Qwen3.6-35B-A3B tokenizer (sha256 `8839d062…0931`).
+  - Measured on GPU (native b13022, Qwen3.6-35B-A3B-MTP UD-Q5_K_XL, `ctx_size = 32768`, `n_cpu_moe = 36`, q8_0 KV, ubatch 256):
+
+    | depth | engine (samplers, reps) | pp t/s | tg t/s | MTP accepted | VRAM / GTT GiB |
+    |---:|---|---:|---:|---:|---|
+    | 0 | server (greedy, 1) | 211.5 | 39.3 | 67% (72/108) | 6.27 / 0.02 |
+    | 0 | server (config, 3) | 230.7 ± 13.2 | 39.7 ± 0.4 | 67% (217/323) | 6.27 / 0.03 |
+    | 0 | llama-bench (2) | 238.0 ± 1.2 | 31.4 ± 0.0 | no MTP | – |
+    | 16384 | server (greedy, 1) | 210.1 | 30.2 | 41% (57/140) | 6.28 / 0.03 |
+    | 16384 | server (config, 3) | 210.6 ± 0.1 | 27.0 ± 1.2 | 31% (145/467) | 6.28 / 0.03 |
+    | 16384 | llama-bench (2) | 209.8 ± 1.2 | 29.9 ± 0.1 | no MTP | – |
+
+    Results: `20261206T124157Z-bench.json` (server, greedy), `20261206T124610Z-bench.json` (server, config), `20261206T124829Z-bench.json` (llama-bench), in `results/qwen3.6-35b-a3b-mtp/`.
+  - Reading:
+    - Depth alone costs little: without MTP, tg goes from 31.4 to 29.9 t/s (−5%) between 0 and 16k.
+    - The MTP gain depends on acceptance, which falls with depth on book text: +25% at depth 0 (67%), about +1% at 16k greedy (41%), −10% at 16k with the config's samplers (31%). With high acceptance (code, structured or repetitive output) MTP can reach up to about 2x.
+    - Prefill agrees between the engines within 1% at 16k (210.1 vs 209.8), so the server rows mean pp512 on top of the depth.
+    - The cache reuse holds: `prompt_n` 512 and `cache_n` 16384 at 16k in every run, also for each of the three re-warmed repetitions.
 
 ## MTP memory: what llama-fit-params misses (measured 2026-12-06)
 
@@ -198,7 +215,7 @@ bytes per element`. Both Qwen 35B-A3B models have 1 nextn layer, 2 KV heads and
 ### Decisions
 
 - **The MTP block stays in VRAM.** The drafting step runs it on every draft
-  token, so offloading its experts (`-ot`) would risk losing the MTP speed-up. Its
+  token, so offloading its experts (`-ot`) would slow every draft and eat into whatever MTP gains. Its
   weights are a fixed cost to count, not a lever.
 - **Next: replace the fixed margin with the formula above** in `plan` / `find`.
   Read `W_nextn` from the GGUF tensor sizes of the nextn block, and the per-token

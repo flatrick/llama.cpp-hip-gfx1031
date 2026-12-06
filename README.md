@@ -242,8 +242,11 @@ build. Ctrl-C stops the server and saves the rows measured so far.
 batch settings (default 2 repetitions; depths 0 and 32k, capped below
 `ctx_size`), several `--n-cpu-moe` / `--cache` values in one process, then a
 summary per `n_cpu_moe` × KV × depth. llama-bench sizes its context to the test,
-not to `ctx_size`, and has no speculative decoding, so it doesn't include an
-MTP speed-up.
+not to `ctx_size`, and has no speculative decoding, so it shows a model
+without MTP. Running both engines shows what MTP gains or loses per depth. The
+gain depends on draft acceptance: up to about 2x generation when acceptance is
+high (repetitive or predictable output such as code or structured text), small
+or negative when it is low; measured on book text (Qwen3.6-35B-A3B-MTP, b13022, 32k, `n_cpu_moe = 36`): +25% at depth 0 (67% acceptance), about +1% at 16k greedy (41%), and −10% at 16k with the config's samplers (31%).
 
 #### Filler text
 
@@ -258,7 +261,8 @@ another name are found by the eBook id in their header. A changed book is a
 warning and is recorded in the result. Every result records the filler's
 sha256, so compare runs only when it matches; today it is
 `8839d06271277f1aab5c320947bd00d870a36a489731e08cc6c3a588beba0931` (2,623,051
-characters). Without network and without cached copies, the command fails
+characters, 662,044 tokens with the Qwen3.6-35B-A3B tokenizer: enough for
+default depths at a 262k context without wrapping). Without network and without cached copies, the command fails
 before launching the server and names the missing URLs.
 
 ### `llamactl find` — the whole search in one command

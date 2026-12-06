@@ -14,7 +14,8 @@ group unless a group's tasks have different purposes.
   - a slice helper returning `T[0:n]` and a `wrapped` flag.
 
   Verify with unit tests in `tests/llamactl/test_filler.py` using fake files and a fake fetcher: normalization, download, mismatch warning, offline error, slicing and wrap.
-- [ ] 1.3 One-off: build the filler from the cached books and count it with a running server's `/tokenize`. Record the token count and the filler sha256 in the README's bench section, and document `public-domain/` (git-ignored, filled on first use). Verify that the count is at least 262144 tokens.
+- [x] 1.3 One-off: build the filler from the cached books and count it with a running server's `/tokenize`. Record the token count and the filler sha256 in the README's bench section, and document `public-domain/` (git-ignored, filled on first use). Verify that the count is at least 262144 tokens.
+  - Outcome (2026-12-06, b13022, Qwen3.6-35B-A3B tokenizer): 662,044 tokens, sha256 `8839d062…0931`. PASS.
 
 ## 2. Shared server-request helpers (refactor, no behaviour change)
 
@@ -55,13 +56,21 @@ group unless a group's tasks have different purposes.
 
 ## 6. Integration check on the GPU
 
-- [ ] 6.1 After checking `llamactl machine`, run `python -m llamactl bench qwen3.6-35b-a3b-mtp --depths 0 16384` on native b13022. Verify:
+- [x] 6.1 After checking `llamactl machine`, run `python -m llamactl bench qwen3.6-35b-a3b-mtp --depths 0 16384` on native b13022. Verify:
   - `prompt_n` = 512 at 16384 with no cache miss;
   - pp is near the spike's 188 t/s and tg near 36 t/s at 16k;
   - acceptance is reported;
   - the saved `-bench.json` has `engine: server`.
   - re-warmed repetitions (design decision 1, step 3): with `--samplers config` (3 reps), the 16384 row in the saved `-bench.json` has `rep_prompt_n` = [512, 512, 512] and `rep_cache_n` ≥ 16384 for every repetition, and is not flagged `cache miss`. If it is flagged, record `prompt_n` / `cache_n` and settle the open question in design.md's Risks.
-- [ ] 6.2 Run the same command with `--engine llama-bench` and record both curves (MTP gain per depth) in `docs/plan-fit-finder.md` Progress. Verify that the numbers in the doc match the saved results files.
+  - Outcome (2026-12-06, run at the spike's settings `--set ctx_size=32768 --set n_cpu_moe=36`; results `20261206T124157Z-bench.json` greedy and `20261206T124610Z-bench.json` config):
+    - `prompt_n` = 512 at 16384, `cache_n` 16384, no cache miss: PASS.
+    - pp near 188 t/s: PASS (210.1).
+    - tg near 36 t/s at 16k: **FAILED** (30.2 greedy, 27.0 ± 1.2 config). The 36 came from the spike, whose prompt text was not recorded; on the book filler, acceptance at 16k is 41% (greedy) / 31% (config) and tg is about 30. The target is left as planned.
+    - acceptance reported: PASS (57/140, 41%).
+    - `engine: server` in the saved result: PASS.
+    - re-warmed repetitions: PASS. `rep_prompt_n` [512, 512, 512] and `rep_cache_n` [16384, 16384, 16384] at 16384 ([512, 512, 512] / [0, 0, 0] at depth 0), no flags.
+- [x] 6.2 Run the same command with `--engine llama-bench` and record both curves (MTP gain per depth) in `docs/plan-fit-finder.md` Progress. Verify that the numbers in the doc match the saved results files.
+  - Outcome: llama-bench `20261206T124829Z-bench.json`: pp 238.0 / 209.8, tg 31.4 / 29.9 t/s at 0 / 16384. The combined table is in `docs/plan-fit-finder.md` Progress. Done.
 
 ## Workflow follow-up
 
