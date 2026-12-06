@@ -132,12 +132,82 @@ the new command on a small model before moving on.
     - plan 31 → 31 `ok` (9.30 GiB), 30 `over` (9.84 GiB);
     - bench: tg 32.5 t/s at 0, 29.1 t/s at 32k without MTP (the sweep measured 40.9 t/s with MTP).
 
+## MTP memory: what llama-fit-params misses (measured 2026-12-06)
+
+Two memory-only sweeps of Qwen3.6-35B-A3B-MTP UD-Q5_K_XL on b13022 (native),
+`n_cpu_moe = 36`, q8_0 KV, ubatch 256, only `ctx_size` changed. Numbers in MiB
+come from the server's `memory breakdown` lines and `llama-fit-params -lv 4`:
+
+| | 16k | 262k | scales with ctx |
+|---|---:|---:|---|
+| llama-fit-params, target model | 5216 | 8130 | yes |
+| + MTP (nextn) layer weights on GPU | +603 | +603 | no |
+| + small context difference | +5 | +5 | no |
+| = server's projection of the target | 5823 | 8737 | |
+| + MTP draft context KV (f16) | +32 | +512 | yes, 2048 B/token |
+| + MTP compute buffer | +50 | +148 | yes, about 0.4 KB/token |
+| + `h_nextn` buffer | +8 | +8 | no |
+| = server projection (`server projected …`) | 5908 | 9400 | |
+| + runtime overhead (unaccounted) | +164 | +164 | no |
+| = measured VRAM (fdinfo) | 6072 | 9564 | |
+| **gap: measured − llama-fit-params** | **856** | **1434** | |
+
+What the code shows (llama.cpp submodule):
+
+- **MTP layer weights.** The nextn block is loaded only when `load_mtp` is set
+  (`common/common.cpp`, from `--spec-type draft-mtp`). `llama-fit-params` does not
+  accept `--spec-type`, so it never counts these weights. `n_cpu_moe` counts trunk
+  layers only, so the block's experts stay on the GPU.
+- **Draft context.** It gets `n_ctx` equal to the target context
+  (`common/speculative.cpp`), and its KV type comes from `-ctkd` / `-ctvd`, which
+  default to **f16**, independent of `cache_type_k/v`. The server log confirms this:
+  `common_speculative_impl_draft_mtp: … cache_k=f16, cache_v=f16`.
+- **The server already projects all of it.** `common_fit_apply` passes the MTP
+  context as a `common_fit_extra_model`. The `llama-fit-params` tool passes
+  `nullptr` there, so the tool can't see it.
+- **Runtime overhead** (about 164 MiB, constant) appears for every model, not only
+  MTP ones. `plan` doesn't count it today.
+
+Consequence: `plan`'s fixed +0.75 GiB margin is about right at 16k and about
+0.65 GiB short at 262k. That's enough to pick an `n_cpu_moe` one or two too low,
+which `find` then corrects by measuring. Qwen4-35B-A3B-MTP needed +2.
+
+A margin that reproduces both points:
+
+```
+margin(ctx) = W_nextn                                  nextn block's tensors (~603 MiB here)
+            + 52 MiB                                   MTP compute floor + h_nextn
+            + ctx * (draft KV bytes/token + ~418 B)    2048 B/token at f16, 1088 at q8_0
+            + 164 MiB                                  runtime overhead (all models)
+
+16k -> 0.84 GiB   64k -> 0.95 GiB   262k -> 1.40 GiB
+```
+
+Per-token draft KV = `nextn_layers × head_count_kv × (key_length + value_length) ×
+bytes per element`. Both Qwen 35B-A3B models have 1 nextn layer, 2 KV heads and
+256/256 dims.
+
+### Decisions
+
+- **The MTP block stays in VRAM.** The drafting step runs it on every draft
+  token, so offloading its experts (`-ot`) would risk losing the MTP speed-up. Its
+  weights are a fixed cost to count, not a lever.
+- **Next: replace the fixed margin with the formula above** in `plan` / `find`.
+  Read `W_nextn` from the GGUF tensor sizes of the nextn block, and the per-token
+  terms from hparams and `spec_draft_type_k/v`. Add the runtime overhead to every
+  projection. Uses the stock `llama-fit-params`.
+- **Not now: patch `llama-fit-params` upstream.** The fix would be small. In
+  `common/arg.cpp`, register `--spec-type` and `-ctkd`/`-ctvd` for the fit-params
+  example as well, which sets `load_mtp`. In `tools/fit-params/fit-params.cpp`,
+  build the same `common_fit_extra_model` as `common_fit_apply` and pass it in place
+  of `nullptr`. That would make the projection exact. The formula would then be a
+  fallback for older builds, and `plan` would need `--build`. Deferred: no time
+  for llama.cpp patches now.
+
 ## Open questions
 
-- How big is the MTP margin at large contexts? At 16k with `n_cpu_moe = 34`:
-  - measured VRAM was 0.84 GiB above the llama-fit-params projection;
-  - the server's own projection, which includes the MTP draft context, was 0.17 GiB below measured;
-  - so the 0.75 GiB margin plus about 0.1 GiB runtime overhead fits at 16k.
-  - At 64k with `n_cpu_moe = 31` the gap was 0.94 GiB, so it grows with context and the fixed 0.75 GiB is slightly optimistic there.
-  - `find` corrects for this by measuring.
-  - A 262k measurement would show whether the margin should scale with `ctx_size`.
+- Does `spec_draft_type_k/v = "q8_0"` keep MTP acceptance and tok/s? It would save
+  about 240 MiB at 262k. Measure with `sweep` (generation on, `draft` column).
+- The 52 MiB / 418 B compute terms and the 164 MiB overhead come from one model and
+  one ubatch (256). Check them on Qwen4-35B-A3B-MTP. Its attention indexer
+  (4 heads × 128) may add its own per-token cost.

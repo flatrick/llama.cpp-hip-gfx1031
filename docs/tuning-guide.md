@@ -185,9 +185,22 @@ tokens per step. Decode speeds up by roughly the accepted fraction; `sweep`
 shows acceptance in its `draft` column. Other types: `none`, `draft-simple`,
 `draft-eagle3`, `draft-dflash`, `draft-dspark`, `ngram-*`.
 
-It adds a draft context the server sizes at load (it logs `[spec] estimated
-memory usage of MTP context is … MiB`). `llama-fit-params` can't project it, so
-`llamactl plan` adds a printed +0.75 GiB margin.
+It costs VRAM in three places, all of which `llama-fit-params` misses:
+
+- **The MTP (nextn) layer weights**, loaded only with `draft-mtp`. That's about
+  603 MiB for Qwen3.6-35B-A3B UD-Q5_K_XL. `n_cpu_moe` doesn't move them; keep them
+  on the GPU, because every drafted token runs them.
+- **A draft context as large as `ctx_size`.** Its KV type comes from
+  `spec_draft_type_k/v` (`-ctkd`/`-ctvd`), which default to **f16** whatever
+  `cache_type_k/v` is: 512 MiB at 262k for Qwen3.6-35B-A3B (1 layer, 2 KV heads,
+  256/256 dims).
+- **Its compute buffer**, 50 MiB at 16k and 148 MiB at 262k (ubatch 256).
+
+The server logs the draft-context part as `[spec] estimated memory usage of MTP
+context is … MiB`. Its `server projected` figure in `sweep` includes all three.
+`llamactl plan` adds a fixed printed +0.75 GiB, which is about right at 16k and
+about 0.65 GiB short at 262k. See `docs/plan-fit-finder.md` for the
+measurement.
 
 ### `no_mmproj` (`--no-mmproj`)
 

@@ -38,7 +38,7 @@ Plan and progress: `docs/plan-fit-finder.md`.
 - **`flash_attn`**: keep `"on"`.
 - **`parallel`**: each slot adds a full KV cache.
 - **`cram`**: CPU RAM prompt cache; no VRAM cost.
-- **`spec_type = "draft-mtp"`**: MTP draft decoding, ~1.7x decode on MTP checkpoints; adds a draft context `llama-fit-params` can't project.
+- **`spec_type = "draft-mtp"`**: MTP draft decoding, ~1.7x decode on MTP checkpoints; loads the MTP layer weights (~0.6 GiB, keep them on the GPU) and a draft context with f16 KV by default (`-ctkd`/`-ctvd`). `llama-fit-params` sees neither; `plan`'s fixed 0.75 GiB margin is short at large contexts.
 - **`load_mode`**: replaces the removed `--no-mmap` (`load_mode = "none"`).
 
 ## Critical Gotchas

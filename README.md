@@ -143,7 +143,8 @@ plus host RAM) and bisects against the live budget:
 It ends with a suggested TOML block and the `sweep` command that confirms it.
 
 Memory that `llama-fit-params` cannot see is added as a **printed** margin:
-`+0.75 GiB` for a speculative/MTP draft context (`spec_type`, `model_draft`)
+`+0.75 GiB` for a speculative/MTP draft context (`spec_type`, `model_draft`;
+about 0.65 GiB too low at 262k, see `docs/plan-fit-finder.md`)
 and `+1.10 GiB` for a vision projector when one sits next to the model and
 `no_mmproj` is not set. `--extra GIB` replaces both.
 
