@@ -6,6 +6,10 @@ state/
 # Measurement results (llamactl plan/sweep/bench/find); not decided whether to track
 results/
 
+# Public-domain books for the bench filler; downloaded from the URLs in
+# llamactl/data/filler-sources.toml, never committed
+public-domain/
+
 # Python bytecode
 __pycache__/
 *.py[cod]
