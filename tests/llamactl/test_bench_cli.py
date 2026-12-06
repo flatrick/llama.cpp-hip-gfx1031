@@ -220,9 +220,11 @@ def test_book_filler_kind_is_recorded_rows_without_source(monkeypatch, tmp_path)
 
 
 def test_code_filler_needs_server_engine(monkeypatch, tmp_path) -> None:
-    _setup(monkeypatch, tmp_path, {"ctx_size": 32768}, {})
-    with pytest.raises(bench_cli.CliError, match="--filler code needs the server engine"):
+    captured: dict[str, Any] = {}
+    _setup(monkeypatch, tmp_path, {"ctx_size": 32768}, captured)   # auto → llama-bench
+    with pytest.raises(bench_cli.CliError, match=r"--filler code needs the server engine.*--engine server"):
         bench_cli.run(_args(tmp_path, filler="code"))
+    assert "argv" not in captured                                   # llama-bench never ran
 
 
 # ── draft-length variants ─────────────────────────────────────────────────────

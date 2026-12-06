@@ -246,9 +246,11 @@ class FakeEnv:
             with self.lock:
                 self.current["filled"] = True
                 self.fill_prompts.append(content)
-            return {"choices": choices,
-                    "timings": {"prompt_n": 2 * len(content.split()),
-                                "prompt_per_second": 400.0, "predicted_per_second": 20.0}}
+            ft: dict[str, Any] = {"prompt_n": 2 * len(content.split()),
+                                  "prompt_per_second": 400.0, "predicted_per_second": 20.0}
+            if "fill_draft" in self.current:  # (accepted, drafted)
+                ft["draft_n_accepted"], ft["draft_n"] = self.current["fill_draft"]
+            return {"choices": choices, "timings": ft}
         return {"choices": choices,
                 "timings": {"prompt_n": 2100, "prompt_per_second": 900.0,
                             "predicted_per_second": self.current.get("tps", 40.0),
@@ -837,3 +839,26 @@ def test_format_row_one_line_per_thinking_mode() -> None:
 def test_thinking_option_parses() -> None:
     assert _sweep_args("--slot-ctx", "1024").thinking is None
     assert _sweep_args("--slot-ctx", "1024", "--thinking", "both").thinking == "both"
+
+
+# ── fill draft acceptance and --filler misuse ─────────────────────────────────
+
+def test_fill_records_draft_acceptance() -> None:
+    fake = FakeEnv(lambda s: {"vram": 7.0, "granted": 32768, "fill_draft": (90, 100)})
+    [r] = sw.run_arms(fake.env(), {"ctx_size": 32768}, [sw.Arm("a")], 8080,
+                      _opts(fill_pct=50, fill_text=BOOK))
+    assert r.fill_draft == "90/100"
+    assert "draft 90/100" in format_row(r).splitlines()[1]     # the fill line
+
+
+def test_concurrent_fill_sums_draft_acceptance() -> None:
+    fake = FakeEnv(lambda s: {"vram": 7.0, "granted": 32768, "fill_draft": (90, 100)})
+    [r] = sw.run_arms(fake.env(), {"parallel": 4}, sw.ctx_arms([131072]), 8080,
+                      _opts(fill_pct=50, fill_text=CODE, fill_anchors=ANCHORS))
+    assert r.fill_draft == "360/400"
+
+
+def test_sweep_filler_code_without_fill_fails_before_anything() -> None:
+    args = _sweep_args("--slot-ctx", "1024", "--filler", "code")
+    with pytest.raises(sweep_cli.CliError, match="--filler code needs --fill"):
+        sweep_cli.run(args)            # repo_root "." has no model config: the check came first

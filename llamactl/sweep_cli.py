@@ -268,7 +268,14 @@ def slot_counts(args: argparse.Namespace, default: int) -> list[int]:
     return counts
 
 
+def check_filler(args: argparse.Namespace) -> None:
+    """--filler code changes only the fill; without --fill nothing would use it."""
+    if args.filler != "books" and not args.fill:
+        raise CliError("--filler code needs --fill (the speed sample has its own prompt)")
+
+
 def run(args: argparse.Namespace) -> int:
+    check_filler(args)  # before any config read or launch
     ctx = load_model_context(args, args.repo_root)
     model, backend, base, global_cfg = ctx.model, ctx.backend, ctx.settings, ctx.global_cfg
     mode = args.mode or global_cfg.default_mode
@@ -287,8 +294,6 @@ def run(args: argparse.Namespace) -> int:
     )
     if args.fill is not None and not 0 < args.fill <= 98:
         raise CliError("--fill must be between 0 and 98 (percent of the granted context)")
-    if args.filler != "books" and not args.fill:
-        raise CliError("--filler only applies to --fill (the speed sample has its own prompt)")
     fill_sha = None
     fill_mismatches: list[int | str] = []
     if args.fill:

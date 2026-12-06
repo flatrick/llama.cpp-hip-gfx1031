@@ -32,6 +32,12 @@ The probe cited by this change is force-added in the commit that adds the change
 - [x] 6.1 Check `llamactl machine`, then run `python -m llamactl bench qwen4-35b-a3b-mtp --filler code --draft 0 2 3 --depths 0 16384 65536` and confirm: sources downloaded and hashes match, the code filler's token count (record it; expect ~400k, no `filler_wrapped`), rows name languages, `draft=0` rows have no acceptance, MTP rows do; commit the results JSON (force-add)
 - [x] 6.2 Run `python -m llamactl sweep slots qwen4-35b-a3b-mtp --slot-ctx 32768 --slots 1 4 --layout split --filler code --fill 50 --thinking both` and confirm: the edit request names a function present in the prompt, reasoning characters are 0 with thinking off and > 0 with it on, one launch per arm; record the results in the tuning guide and commit the JSON (force-add)
 
+## 7. Verify follow-ups
+
+- [x] 7.1 Delta spec: requirements "Fill draft acceptance" and "Code filler needs a prompt that uses it", each with scenarios and tests; `sweep` checks `--filler` before reading the config
+- [ ] 7.2 Edit anchors: replace the struct (`llama-vocab.cpp`) and the destructuring function (`types.ts`) with plain functions that start with an ordinary local variable; verify each with `grep -c -F`
+- [ ] 7.3 Edit anchors at least 1000 characters long, so the edit copy outlasts the 160-token cap; rule stated in the manifest and in design decision 4
+
 ## Workflow follow-up
 
 - Run `openspec validate code-filler --strict`, then archive the change after review.

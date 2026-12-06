@@ -91,3 +91,28 @@ The named function SHALL be the edit anchor of the last source whose anchor star
 - GIVEN a fake response whose `reasoning_content` has 895 characters
 - WHEN the speed is measured with `--thinking on`
 - THEN the measurement records thinking `on` and 895 reasoning characters
+
+### Requirement: Fill draft acceptance
+`sweep --fill` SHALL record the draft acceptance of the fill request(s) as accepted/drafted, summed over concurrent requests, with either filler, and the fill line SHALL show it.
+
+#### Scenario: Fill request drafts
+- GIVEN a fake server whose fill response reports 90 accepted of 100 drafted tokens
+- WHEN an arm is filled
+- THEN the arm records the fill draft as `90/100` and the fill line shows it
+
+#### Scenario: Concurrent fill sums the drafts
+- GIVEN a fake server with four slots, each fill response reporting 90 accepted of 100 drafted
+- WHEN the four slots are filled at once
+- THEN the arm records the fill draft as `360/400`
+
+### Requirement: Code filler needs a prompt that uses it
+`--filler code` SHALL fail before anything is launched when no request would use the filler: on `sweep` without `--fill`, and on `bench` when the engine is llama-bench. The error SHALL name what is missing (`--fill`, or `--engine server`).
+
+#### Scenario: Sweep without fill
+- WHEN `sweep slots MODEL --slot-ctx 1024 --filler code` runs without `--fill`
+- THEN it fails before reading the model config or launching a server, and the error names `--fill`
+
+#### Scenario: Bench on the llama-bench engine
+- GIVEN model settings without speculative decoding, so `--engine auto` picks llama-bench
+- WHEN `bench --filler code` runs
+- THEN it fails before running llama-bench and the error names `--engine server`
