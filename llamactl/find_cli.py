@@ -249,7 +249,7 @@ def run(args: argparse.Namespace) -> int:
     engine = bn.select_engine(wset, shards=bool(ctx.model.shards))
     payload["bench_engine"] = engine
     if not args.no_bench and engine == "server":
-        _server_speed(args, env, wset, ctx.global_cfg.port, payload)
+        _server_speed(args, env, wset, ctx.global_cfg.port, payload, ctx.global_cfg.stream_gb)
     elif not args.no_bench and exe and mode == "native":
         depths = args.depths or default_depths(wset, 512, 128, facts.ctx_train)
         argv = bn.bench_argv(wset, depths=depths, n_prompt=512, n_gen=128, reps=2,
@@ -293,10 +293,11 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _server_speed(args: argparse.Namespace, env: sw.SweepEnv, wset: dict[str, Any], port: int,
-                  payload: dict[str, Any]) -> None:
+                  payload: dict[str, Any], stream_gib: float = 3.0) -> None:
     """Step 3 for speculative-decoding winners: the bench server engine (greedy,
     one rep), so the speed includes MTP and its acceptance."""
-    opts = sb.ServerBenchOptions(depths=args.depths, load_timeout_s=args.load_timeout)
+    opts = sb.ServerBenchOptions(depths=args.depths, load_timeout_s=args.load_timeout,
+                                 stream_gib=stream_gib)
     print(f"\n3. speed (llama-server; {server_header(opts.samplers, opts.effective_reps)}):")
     try:
         book = load_filler(args.repo_root)

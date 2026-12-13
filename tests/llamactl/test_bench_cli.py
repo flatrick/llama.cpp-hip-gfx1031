@@ -193,9 +193,9 @@ def test_server_summary_marks_cache_miss() -> None:
     lines = bench_cli.server_summary(res, "greedy", 1)
     assert lines[0] == "engine: server · samplers: greedy · 1 rep"
     assert lines[1].split() == ["n_cpu_moe", "KV", "depth", "pp", "t/s", "tg", "t/s", "accept",
-                                "VRAM", "GTT", "flags"]
+                                "VRAM", "GTT", "RAM", "rd", "GB", "flags"]
     assert lines[2].split() == ["36", "q8_0", "0", "190.0", "36.0", "73/107", "68%", "9.30",
-                                "0.05"]
+                                "0.05", "-", "-"]
     assert lines[3].split()[:5] == ["36", "q8_0", "16384", "-", "35.0"]
     assert lines[3].endswith("cache miss")
 
@@ -277,3 +277,54 @@ def test_llama_bench_refused_for_an_engram_model(monkeypatch, tmp_path) -> None:
     with pytest.raises(bench_cli.CliError, match="--shard"):
         bench_cli.run(_args(tmp_path, engine="llama-bench"))
     assert "argv" not in captured
+
+
+# ── page cache (--cold) ───────────────────────────────────────────────────────
+
+class PageServer(FakeServer):
+    """Fake drop and fincore runners: 1 GB cached per file, 0 after a drop."""
+
+    def __init__(self) -> None:
+        super().__init__(granted=32768)
+        self.events: list[str] = []
+        self.dropped: set[str] = set()
+
+    def env(self) -> sw.SweepEnv:
+        e = super().env()
+        e.drop_cache = lambda paths: (self.events.append("drop"),
+                                      self.dropped.update(str(p) for p in paths))
+        e.cached = lambda paths: {str(p): 0 if str(p) in self.dropped else 10 ** 9
+                                  for p in paths}
+        return e
+
+    def launch(self, s: dict[str, Any]) -> Any:
+        self.events.append("launch")
+        return super().launch(s)
+
+
+@pytest.mark.parametrize("cold", [True, False])
+def test_server_bench_cold_and_warm(monkeypatch, tmp_path, cold) -> None:
+    (tmp_path / "m.gguf").write_bytes(b"GGUF")
+    fake = PageServer()
+    _server_setup(monkeypatch, tmp_path, {"spec_type": "draft-mtp"}, fake)
+    assert bench_cli.run(_args(tmp_path, depths=[0], cold=cold)) == 0
+    assert fake.events == (["drop", "launch"] if cold else ["launch"])
+    [saved] = (tmp_path / "results" / "m").glob("*-bench.json")
+    doc = json.loads(saved.read_text())
+    assert doc["page_cache"] == ("cold" if cold else "warm")
+    assert doc["variants"][0]["page_cache_before"] == {
+        str(tmp_path / "m.gguf"): 0 if cold else 10 ** 9}
+
+
+def test_llama_bench_cold_drops_before_the_run(monkeypatch, tmp_path) -> None:
+    (tmp_path / "m.gguf").write_bytes(b"GGUF")
+    _setup(monkeypatch, tmp_path, {"ctx_size": 65536}, {})
+    events: list[str] = []
+    monkeypatch.setattr(bench_cli, "drop_page_cache", lambda paths: events.append("drop"))
+    monkeypatch.setattr(bench_cli, "cached_bytes",
+                        lambda paths: {str(p): 0 for p in paths})
+    assert bench_cli.run(_args(tmp_path, engine="llama-bench", cold=True)) == 0
+    [saved] = (tmp_path / "results" / "m").glob("*-bench.json")
+    doc = json.loads(saved.read_text())
+    assert events == ["drop"] and doc["page_cache"] == "cold"
+    assert doc["page_cache_before"] == {str(tmp_path / "m.gguf"): 0}

@@ -378,3 +378,76 @@ def test_draft_variants_combine_with_offload() -> None:
     assert off["spec_type"] == "none" and "spec_draft_n_max" not in off and "cpu_moe" not in off
     on = sb.variant_settings(base, vs[1])
     assert on["spec_type"] == "draft-mtp" and on["spec_draft_n_max"] == 2
+
+
+
+# ── host evidence ─────────────────────────────────────────────────────────────
+
+from llamactl.core import hostmem as hm  # noqa: E402
+
+HGIB = 1024 ** 3
+
+
+class Reader:
+    def __init__(self) -> None:
+        self.io = hm.Counters()
+
+    def memory_stat(self) -> dict[str, int]:
+        return {"anon": int(1.2 * HGIB), "shmem": int(0.4 * HGIB), "file": 7 * HGIB}
+
+    def memory_events(self) -> dict[str, int]:
+        return {}
+
+    def parent_oom_kills(self) -> int:
+        return 0
+
+    def memory_peak(self) -> int | None:
+        return 8 * HGIB
+
+    def memory_max(self) -> int | None:
+        return 8 * HGIB
+
+    def counters(self) -> hm.Counters:
+        return self.io
+
+
+class CappedServer(FakeServer):
+    """Under a cap: a measure request at `depth` reads `reads[depth]` bytes; warm-ups
+    (n_predict 1) read 5 GB that must not count."""
+
+    def __init__(self, reads: dict[int, int]) -> None:
+        super().__init__(granted=65536)
+        self.reader, self.reads = Reader(), reads
+
+    def env(self) -> sw.SweepEnv:
+        e = super().env()
+        e.host = lambda info: hm.HostMonitor(self.reader, start_thread=False)
+        return e
+
+    def http(self, url: str, payload: Any, timeout: float) -> Any:
+        if url.endswith("/completion"):
+            n = 5 * 10 ** 9 if payload["n_predict"] == 1 else \
+                self.reads.get(len(payload["prompt"]) - 512, 0)
+            self.reader.io = hm.Counters(self.reader.io.read_bytes + n, 0, 0)
+        return super().http(url, payload, timeout)
+
+
+def test_streaming_depth() -> None:
+    """Scenario: Streaming depth (7.9 GB read at depth 32768, stream_gb 3.0)."""
+    srv = CappedServer({0: 300_000_000, 32768: 7_900_000_000})
+    res = sb.run_server_bench(srv.env(), {"n_cpu_moe": 35}, sb.variants(), 8080,
+                              sb.ServerBenchOptions(depths=[0, 32768], stream_gib=3.0),
+                              FILLER, log=lambda m: None)
+    shallow, deep = res.rows
+    assert shallow.read_bytes == 300_000_000 and not shallow.streaming
+    assert deep.read_bytes == 7_900_000_000 and deep.streaming and "streaming" in deep.flags
+    assert deep.resident_gib == pytest.approx(1.6)
+    v = res.variants[0]
+    assert v.host is not None and v.host.memory_max == 8 * HGIB and v.host_absent is None
+
+
+def test_bench_without_host_evidence_records_why() -> None:
+    res = sb.run_server_bench(FakeServer().env(), {}, sb.variants(), 8080,
+                              sb.ServerBenchOptions(depths=[0]), FILLER, log=lambda m: None)
+    assert res.variants[0].host is None and res.variants[0].host_absent == "no host monitor"
+    assert res.rows[0].read_bytes is None and not res.rows[0].streaming

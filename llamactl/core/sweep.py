@@ -789,6 +789,17 @@ def apply_arm(base: dict[str, Any], arm: Arm) -> dict[str, Any]:
     return settings
 
 
+def prepare_page_cache(env: SweepEnv, files: Sequence[Path],
+                       cold: bool) -> dict[str, int | None]:
+    """Before a launch: drop `files` from the page cache when `cold` (raises
+    OSError when a file cannot be opened), then their cached bytes per file."""
+    if not files:
+        return {}
+    if cold:
+        env.drop_cache(files)
+    return env.cached(files)
+
+
 def run_arm(
     env: SweepEnv,
     base_settings: dict[str, Any],
@@ -806,15 +817,12 @@ def run_arm(
     result = ArmResult(label=arm.label, settings=settings, ok=False,
                        requested_ctx=req if isinstance(req, int) and req > 0 else None,
                        estimate_gib=estimate(settings))
-    if opts.page_files:
-        if opts.cold:
-            try:
-                env.drop_cache(opts.page_files)
-            except OSError as exc:
-                result.error = f"page-cache drop failed: {exc}"
-                result.verdict = "fail"
-                return result
-        result.page_cache_before = env.cached(opts.page_files)
+    try:
+        result.page_cache_before = prepare_page_cache(env, opts.page_files, opts.cold)
+    except OSError as exc:
+        result.error = f"page-cache drop failed: {exc}"
+        result.verdict = "fail"
+        return result
     t0 = env.clock()
     try:
         info = (env.launch(settings) if arm.ram_cap_gib is None
@@ -869,7 +877,7 @@ def run_arm(
         return result
     finally:
         if monitor is not None and result.host is not None:
-            _finish_host(monitor, result.host)
+            finish_host(monitor, result.host)
             if result.host.oom_kill > 0:
                 _killed_by_cap(result, arm.ram_cap_gib)
         env.stop(info)
@@ -884,7 +892,7 @@ def _killed_by_cap(result: ArmResult, cap_gib: float | None) -> None:
     result.verdict = "fail"
 
 
-def _finish_host(monitor: HostMonitor, host: HostEvidence) -> None:
+def finish_host(monitor: HostMonitor, host: HostEvidence) -> None:
     """Run totals into `host`, keeping the request deltas already recorded.
     Read before the server stops: systemd removes the scope when it exits."""
     final = monitor.final()

@@ -46,9 +46,9 @@ and the user's approval first.
 
 ## 7. Host evidence in bench (`core/serverbench.py`, `bench_cli.py`)
 
-- [ ] 7.1 The server engine marks before each measure request and records resident memory and read bytes per row. A row whose request reads more than `stream_gb` is marked `streaming`. Verify the scenario "Streaming depth" in `test_serverbench.py` with a fake host monitor. Then run `python -m pytest -q` and `pyright`.
-- [ ] 7.2 `bench --cold` drops the model files before each launch, and the `-bench.json` records `page_cache` and the cached bytes per file. Verify in `test_bench_cli.py` with fake drop and fincore runners. Then run `python -m pytest -q` and `pyright`.
-- [ ] 7.3 Update the `bench` line in `AGENTS.md`. Verify by reading it back.
+- [x] 7.1 The server engine marks before each measure request and records resident memory and read bytes per row. A row whose request reads more than `stream_gb` is marked `streaming`. Verify the scenario "Streaming depth" in `test_serverbench.py` with a fake host monitor. Then run `python -m pytest -q` and `pyright`.
+- [x] 7.2 `bench --cold` drops the model files before each launch, and the `-bench.json` records `page_cache` and the cached bytes per file. Verify in `test_bench_cli.py` with fake drop and fincore runners. Then run `python -m pytest -q` and `pyright`.
+- [x] 7.3 Update the `bench` line in `AGENTS.md`. Verify by reading it back.
 
 ## 8. Find respects host RAM (`core/find.py`, `find_cli.py`)
 
