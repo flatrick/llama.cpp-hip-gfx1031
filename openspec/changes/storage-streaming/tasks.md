@@ -58,7 +58,7 @@ and the user's approval first.
 
 ## 9. Config guidance (docs; model TOMLs need approval)
 
-- [ ] 9.1 Document `load_mode = "mmap"` as the default for models with CPU-side weights, and `lazy_mode` with engram configs, in `docs/tuning-guide.md` and the `Key Parameters` of `AGENTS.md`. Cite the probe table in `proposal.md` (commit `4c716ca`). Verify by reading both back.
+- [x] 9.1 Document `load_mode = "mmap"` as the default for models with CPU-side weights, and `lazy_mode` with engram configs, in `docs/tuning-guide.md` and the `Key Parameters` of `AGENTS.md`. Cite the probe table in `proposal.md` (commit `4c716ca`). Verify by reading both back.
 - [ ] 9.2 With the user's approval, change `load_mode = "none"` to `"mmap"` in the model TOMLs that set it (`qwen3.5-9b-mtp`, `qwen3.6-35b-a3b-bartowski`, `qwen3.6-35b-a3b-mtp`, `qwen4-35b-a3b-mtp`, and `[backends.rocm]` in `qwen4-35b-a3b-ple`, which overrides its `[settings]` `load_mode = "mmap"` on ROCm). Verify that `python run.py --list` loads them all without an error, and that the resolved ROCm settings of `qwen4-35b-a3b-ple` have `load_mode = "mmap"`.
 
 ## 10. Integration on this machine (needs the user's go-ahead)

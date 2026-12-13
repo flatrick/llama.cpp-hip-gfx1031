@@ -499,7 +499,47 @@ model and `no_mmproj` isn't set).
 
 How weights are loaded: `auto` (default: mmap unless a device can't use it),
 `none`, `mmap`, `mlock`, `mmap+mlock`, `dio`. Replaces the removed `--no-mmap`
-(`--no-mmap` = `load_mode = "none"`). The ROCm configs here use `"none"`.
+(`--no-mmap` = `load_mode = "none"`).
+
+**Use `load_mode = "mmap"` for models with CPU-side weights** (`n_cpu_moe`,
+`cpu_moe`, partial `n_gpu_layers`). With mmap, the weights kept on the CPU are
+file-backed pages: they count as page cache, not as resident memory, and the
+kernel can drop them and read them back from storage when RAM gets short. With
+`"none"` they are copied into anonymous memory that no other process can use.
+
+Measured on `qwen4-35b-a3b-ple` (b13111, `n_cpu_moe 35`, ctx 130048, cold page
+cache unless noted, medians of 3 runs):
+
+| | `mmap` | `none` |
+|---|---|---|
+| Resident RAM (cgroup anon + shmem) | 1.6 GiB | 19.0 GiB |
+| Lowest system `MemAvailable` | 25.5 GiB | 8.2 GiB |
+| Prefill, 8k tokens | 719 t/s (757 warm) | 764 t/s |
+| Generation, first answer | 30.7 t/s (34.4 warm) | 34.4 t/s |
+| Generation after the 8k prompt | 35.7 t/s | 36.1 t/s |
+
+With free RAM, mmap is about as fast as `none` once the pages are cached, and
+leaves 17 GiB more for other programs. Under a RAM cap it slows down instead
+of failing: the 8k prefill drops to 221 t/s with a 16 GiB cap and 60 t/s with
+an 8 GiB cap (`sweep --ram-cap` measures this). Regenerate the numbers with
+`python docs/probes/stream_summary.py qwen4-35b-a3b-ple` (results
+`results/qwen4-35b-a3b-ple/*-probe-stream-*.json`, first committed in
+`4c716ca`).
+
+### `lazy_mode` (`--lazy-mode`)
+
+Reads the rows of certain large tensors, such as per-layer embeddings or an
+engram (`shard`), from disk on demand instead of keeping them resident.
+`auto` (default) does this only for tensors larger than 4 GiB; `on` does it
+for all such tensors. It requires mmap. Set `lazy_mode = "on"` with engram
+configs, together with `load_mode = "mmap"`.
+
+On `qwen4-35b-a3b-ple` the engram is 20.27 GiB, and it streams in every load
+mode. An uncached 8k-token request read 0.4–0.6 GB. With free RAM, a repeat of
+the same short prompt read 0–0.02 GB because those rows were still cached
+(phase `short2`, `proc_read_bytes`, in the probe results above); under a 16 or
+8 GiB cap it read 0.14–0.46 GB. `plan` counts every shard as streamed, not
+resident.
 
 ### `cram` (`-cram`, `--cache-ram`)
 
