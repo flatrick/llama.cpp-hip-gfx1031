@@ -32,10 +32,10 @@ requirements.
 - **Native binary:** b13111 (`218c576c89`). Its `llama-server --help` lists
   `--ple, --shard FNAME,...`.
 - **Verified 2026-12-13 on b13111:** the loader skips the missing split when an
-  engram is given. Re-derive with the `qwen4-35b-a3b-dld` config (`model` =
+  engram is given. Re-derive with the `qwen4-35b-a3b-ple` config (`model` =
   `Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf` with `-00002` absent, `shard` =
   `Qwen4-35B-A3B-engram-Q8_0.gguf_file`, 21760487616 bytes):
-  `python run.py --model qwen4-35b-a3b-dld --set load_mode=mmap --set verbosity=4
+  `python run.py --model qwen4-35b-a3b-ple --set load_mode=mmap --set verbosity=4
   --ctx-size 16384 --n-cpu-moe 41`. The log prints "GGUF split …-00002-of-00002.gguf
   not found, assuming it only holds the per-layer embedding table" and "appended
   extra GGUF shard … (declared split numbering ignored)", and `/props` answers.
@@ -183,7 +183,7 @@ container_groups` call it after the cache mounts.
 
 1. The six committed configs need no edit: each has only `name` and `hf` at
    the top level, and none sets `shard` in its committed version.
-2. Edit `qwen4-35b-a3b-dld.toml` by hand: move `shard` from `[settings]` to the
+2. Edit `qwen4-35b-a3b-ple.toml` by hand: move `shard` from `[settings]` to the
    top level.
 3. Edit or delete `qwen4-35b-a3b-mtp.toml`'s `shard` line by hand. Both files
    are the user's uncommitted work.

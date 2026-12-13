@@ -26,7 +26,7 @@ DONTNEED; clean pages only, no root needed). A watchdog stops the server when
 MemAvailable falls below --min-avail-gib.
 
 Usage (repo root):
-  python docs/probes/stream_probe.py qwen4-35b-a3b-dld --label mmap-cap8g-cold --cold \\
+  python docs/probes/stream_probe.py qwen4-35b-a3b-ple --label mmap-cap8g-cold --cold \\
       --mem-cap 8G --set load_mode=mmap --set n_cpu_moe=35
 Saves results/<model>/<UTC>-probe-stream-<label>.json.
 """

@@ -80,7 +80,7 @@ None.
   mounts), `core/script.py`, `core/results.py`, `config_edit.py`.
 - **Subcommands:** `plan`, `sweep`, `find`, `bench` and `run.py` (native and
   `--script`).
-- **Configs:** the uncommitted `qwen4-35b-a3b-dld.toml` moves `shard` to the top
+- **Configs:** the uncommitted `qwen4-35b-a3b-ple.toml` moves `shard` to the top
   level. Its `model` points at `-00001-of-00002.gguf` of UD-Q4_K_XL with
   `-00002-of-00002.gguf` absent, which is the intended engram layout. The
   uncommitted `qwen4-35b-a3b-mtp.toml` combines `hf` with
