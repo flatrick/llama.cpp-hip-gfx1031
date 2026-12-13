@@ -126,10 +126,14 @@ def live_budget(args: argparse.Namespace, global_cfg: GlobalConfig) -> Budget:
     return Budget(budget_gib(gpu, reserve), gpu, reserve, fixed=False)
 
 
-def local_model(ctx: ModelContext) -> ModelFacts:
+def model_gguf(ctx: ModelContext) -> Path:
+    """The main GGUF: the config's `model` path as given, else `hf` resolved in
+    the local caches (no network)."""
+    if ctx.model.model_path is not None:
+        return ctx.model.model_path
     hf = ctx.model.hf
     if hf is None:
-        raise CliError(f"{ctx.model.path}: no 'hf' spec to look up in the caches")
+        raise CliError(f"{ctx.model.path}: sets neither 'model' nor 'hf'")
     path = resolve_gguf_path(hf, ctx.global_cfg)
     if path is None:
         raise CliError(
@@ -137,17 +141,35 @@ def local_model(ctx: ModelContext) -> ModelFacts:
             f"{ctx.global_cfg.hf_cache}); start it once with run.py or "
             f"`llama-server -hf {hf}` to fetch it"
         )
+    return path
+
+
+def local_model(ctx: ModelContext) -> ModelFacts:
+    path = model_gguf(ctx)
     try:
         return model_facts(path)
     except (OSError, ValueError) as exc:
         raise CliError(f"cannot read {path}: {exc}") from exc
 
 
+def model_files(ctx: ModelContext) -> list[dict[str, Any]]:
+    """Evidence of the weights measured: path and byte size of the main GGUF and
+    of each shard (e.g. an engram)."""
+    out: list[dict[str, Any]] = []
+    for p in [model_gguf(ctx), *ctx.model.shards]:
+        try:
+            size: int | None = p.stat().st_size
+        except OSError:
+            size = None
+        out.append({"path": str(p), "bytes": size})
+    return out
+
+
 def make_projector(ctx: ModelContext, facts: ModelFacts, binary: str | None = None) -> Projector:
     exe = binary or shutil.which("llama-fit-params")
     if not exe:
         raise CliError("llama-fit-params not found in PATH (it ships with llama.cpp)")
-    return Projector(exe, facts.path, backend=ctx.backend)
+    return Projector(exe, facts.path, shards=ctx.model.shards, backend=ctx.backend)
 
 
 # ── registered builds (A/B) ───────────────────────────────────────────────────

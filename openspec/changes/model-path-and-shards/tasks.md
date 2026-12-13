@@ -21,8 +21,8 @@ Each group is one commit. Every task ends with `python -m pytest -q` and
 
 ## 4. Local files and projection (`cli_common.py`, `core/project.py`)
 
-- [ ] 4.1 `local_model` returns `model.model_path` when it is set, without searching the caches. Add `model_files(ctx)`, which returns the path and byte size of the main file and each shard (design D4). Verify the scenario "Local path model skips the cache lookup" with a fake resolver that fails if it is called. Then run `python -m pytest -q` and `pyright`.
-- [ ] 4.2 `Projector` takes `shards` and adds `--shard <comma-joined>` after `-m <gguf>`. `plan`, `sweep` and `find` pass `model.shards` (design D5). Verify the scenario "Engram reaches the projection" in `test_project.py` with a fake runner that records the command. Then run `python -m pytest -q` and `pyright`.
+- [x] 4.1 `local_model` returns `model.model_path` when it is set, without searching the caches. Add `model_files(ctx)`, which returns the path and byte size of the main file and each shard (design D4). Verify the scenario "Local path model skips the cache lookup" with a fake resolver that fails if it is called. Then run `python -m pytest -q` and `pyright`.
+- [x] 4.2 `Projector` takes `shards` and adds `--shard <comma-joined>` after `-m <gguf>`. `plan`, `sweep` and `find` pass `model.shards` (design D5). Verify the scenario "Engram reaches the projection" in `test_project.py` with a fake runner that records the command. Then run `python -m pytest -q` and `pyright`.
 
 ## 5. Bench engine (`core/bench.py`, `bench_cli.py`)
 
