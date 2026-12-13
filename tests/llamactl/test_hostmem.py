@@ -208,3 +208,23 @@ def test_cgroup_reader_on_a_fake_tree(tmp_path: Path) -> None:
     assert rd.counters() == hm.Counters(8192, 77, 7)
     assert rd.memory_peak() == 4096 and rd.memory_max() is None
     assert rd.parent_oom_kills() == 3 and rd.memory_events()["oom_kill"] == 0
+
+
+
+def test_server_runs_in_its_own_scope(tmp_path: Path) -> None:
+    """Scenario: Server runs in its own scope (unit part; the live check, incl. the
+    scope being gone after stop, is results/qwen4-35b-a3b-ple/20261213-task10.1-scope-check.log)."""
+    import datetime
+    now = datetime.datetime(2026, 12, 13, 20, 58, 6, tzinfo=datetime.timezone.utc)
+    unit = hm.scope_unit("qwen4-35b-a3b-ple", 1, now)
+    assert unit == "llamactl-qwen4-35b-a3b-ple-20261213T205806Z-1"
+    argv = hm.ScopeSpec(unit, 16).command()
+    assert argv[argv.index("--unit") + 1] == unit
+    assert "MemoryMax=17179869184" in argv
+    cg = tmp_path / "proc" / "346604" / "cgroup"
+    cg.parent.mkdir(parents=True)
+    cg.write_text(f"0::/user.slice/user-1000.slice/user@1000.service/app.slice/{unit}.scope\n")
+    path = hm.cgroup_of(346604, unit, proc_root=str(tmp_path / "proc"), cgroup_root="/cg")
+    assert path.name == f"{unit}.scope"
+    other = hm.scope_unit("qwen4-35b-a3b-ple", 2, now)
+    assert other != unit                                 # one scope per arm

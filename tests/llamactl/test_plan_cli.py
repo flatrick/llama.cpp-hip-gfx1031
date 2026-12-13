@@ -188,6 +188,7 @@ def test_extra_replaces_moe_cache_margin(monkeypatch, tmp_path, capsys) -> None:
 
 
 def test_plan_row_shows_the_mtp_draft() -> None:
+    """Scenario: Draft shown per row."""
     from llamactl.core.project import Projection
     from llamactl.plan_cli import HostCheck, _row
     p = Projection("ROCm0", 12272, 8985 + 1549, 5700, 1760, 1524, 0, gpu_draft=1549)
