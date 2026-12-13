@@ -517,6 +517,7 @@ def test_moe_slots_needs_ctx_size() -> None:
 
 
 def test_server_dying_during_load_is_a_fail_with_log_tail() -> None:
+    """Scenario: Server dies during load."""
     fake = FakeEnv(lambda s: {"dies": True, "log": LOAD_LOG + "ggml_cuda: out of memory\n"})
     [r] = sw.run_arms(fake.env(), {}, sw.ctx_arms([65536]), 8080, _opts())
     assert r.verdict == "fail" and not r.ok
