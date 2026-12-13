@@ -126,14 +126,64 @@ def load_model(path: Path) -> ModelConfig:
     return _build_model_config(data, path)
 
 
-def _build_model_config(data: dict[str, Any], path: Path) -> ModelConfig:
-    name = _require_str(path, "name", data.get("name", path.stem))
-    fixed = {k: v for k, v in data.items() if k != "name" and not isinstance(v, dict)}
-    if "model" not in fixed and "hf" not in fixed:
-        raise ConfigError(f"{path}: needs one of 'model' (local path) or 'hf'")
+# llama-server model sources llamactl cannot find a local file for.
+UNSUPPORTED_SOURCES: tuple[str, ...] = ("hf_repo", "hf_file", "model_url", "docker_repo")
+# Keys that fix the model's identity; only allowed at the top level.
+TOP_LEVEL_ONLY: tuple[str, ...] = ("model", "hf", "shard")
+
+
+def _check_model_source(path: Path, fixed: dict[str, Any]) -> None:
+    has_model, has_hf = "model" in fixed, "hf" in fixed
+    if not has_model and not has_hf:
+        raise ConfigError(f"{path}: needs one of 'model' (local GGUF path) or 'hf' "
+                          "(org/repo:QUANT)")
+    if has_model and has_hf:
+        raise ConfigError(f"{path}: set only one of 'model' and 'hf', not both")
     for key in ("model", "hf"):
         if key in fixed:
             _require_str(path, key, fixed[key])
+    if "shard" in fixed and not has_model:
+        raise ConfigError(f"{path}: 'shard' needs 'model' (a local path), not 'hf'")
+    bad = [k for k in UNSUPPORTED_SOURCES if k in fixed]
+    if bad:
+        raise ConfigError(f"{path}: unsupported model source {', '.join(map(repr, bad))}; "
+                          "use 'model' (local path) or 'hf'")
+
+
+def _check_sections(path: Path, fixed: dict[str, Any],
+                    sections: dict[str, dict[str, Any]]) -> None:
+    """Top-level keys are fixed per model id: no settings layer may set them again,
+    and the identity keys belong at the top level only."""
+    for section, table in sections.items():
+        for key in table:
+            if key in fixed:
+                raise ConfigError(f"{path}: '{key}' is set at the top level and again in "
+                                  f"[{section}]; top-level keys are fixed for the model id")
+            if key in TOP_LEVEL_ONLY or key in UNSUPPORTED_SOURCES:
+                raise ConfigError(f"{path}: '{key}' in [{section}] belongs at the top level "
+                                  "(one model config per set of weights)")
+
+
+def _check_local_files(path: Path, fixed: dict[str, Any]) -> None:
+    shard = fixed.get("shard")
+    if shard is not None and not (isinstance(shard, str) or (
+            isinstance(shard, list) and all(isinstance(s, str) for s in shard))):
+        raise ConfigError(f"{path}: 'shard' must be a string or a list of strings")
+    files = [("model", Path(fixed["model"]))] if "model" in fixed else []
+    files += [("shard", p) for p in _shard_paths(shard)]
+    for key, p in files:
+        if not p.is_absolute():
+            raise ConfigError(f"{path}: '{key}' must be an absolute path (or start with ~/), "
+                              f"got {p}")
+        if not p.is_file():
+            raise ConfigError(f"{path}: '{key}' file not found: {p}")
+
+
+def _build_model_config(data: dict[str, Any], path: Path) -> ModelConfig:
+    data = expand_home(data)
+    name = _require_str(path, "name", data.get("name", path.stem))
+    fixed = {k: v for k, v in data.items() if k != "name" and not isinstance(v, dict)}
+    _check_model_source(path, fixed)
     settings = dict(_require_table(path, "settings", data.get("settings", {})))
     backends = {
         k: dict(_require_table(path, f"backends.{k}", v))
@@ -148,6 +198,12 @@ def _build_model_config(data: dict[str, Any], path: Path) -> ModelConfig:
         ).items()
     }
     images = dict(_require_table(path, "images", data.get("images", {})))
+    _check_sections(path, fixed, {
+        "settings": settings,
+        **{f"backends.{k}": v for k, v in backends.items()},
+        **{f"presets.{k}": v for k, v in presets.items()},
+    })
+    _check_local_files(path, fixed)
     return ModelConfig(
         id=path.stem,
         name=name,

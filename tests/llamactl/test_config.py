@@ -300,21 +300,151 @@ def test_expand_home_keeps_non_strings(home_u) -> None:
     assert expand_home({"n": 4096, "on": True, "x": 0.5}) == {"n": 4096, "on": True, "x": 0.5}
 
 
-# ── fixed top-level keys ──────────────────────────────────────────────────────
+# ── fixed top-level keys and load-time validation ─────────────────────────────
+
+def files(tmp_path: Path, *names: str) -> list[str]:
+    out = []
+    for n in names:
+        p = tmp_path / n
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"GGUF")
+        out.append(str(p))
+    return out
+
+
+def build(tmp_path: Path, data: dict) -> ModelConfig:
+    return _build_model_config(data, tmp_path / "e.toml")
+
 
 def test_model_and_shard_config_fixed_keys(tmp_path: Path) -> None:
-    mc = _build_model_config(
-        {"name": "E", "model": "/m/a.gguf", "shard": "/e/ple.gguf_file",
-         "settings": {"ctx_size": 4096}, "images": {"rocm": "img"}},
-        tmp_path / "e.toml")
-    assert mc.fixed == {"model": "/m/a.gguf", "shard": "/e/ple.gguf_file"}
-    assert mc.model_path == Path("/m/a.gguf")
+    model, shard = files(tmp_path, "m/a.gguf", "e/ple.gguf_file")
+    mc = build(tmp_path, {"name": "E", "model": model, "shard": shard,
+                          "settings": {"ctx_size": 4096}, "images": {"rocm": "img"}})
+    assert mc.fixed == {"model": model, "shard": shard}
+    assert mc.model_path == Path(model)
     assert mc.hf is None
-    assert mc.shards == [Path("/e/ple.gguf_file")]
+    assert mc.shards == [Path(shard)]
 
 
-@pytest.mark.parametrize("shard", ["/e/a.gguf_file,/e/b.gguf_file",
-                                   ["/e/a.gguf_file", "/e/b.gguf_file"]])
-def test_shards_from_string_or_list(tmp_path: Path, shard) -> None:
-    mc = _build_model_config({"model": "/m/a.gguf", "shard": shard}, tmp_path / "e.toml")
-    assert mc.shards == [Path("/e/a.gguf_file"), Path("/e/b.gguf_file")]
+@pytest.mark.parametrize("as_list", [False, True])
+def test_shards_from_string_or_list(tmp_path: Path, as_list: bool) -> None:
+    model, a, b = files(tmp_path, "m/a.gguf", "e/a.gguf_file", "e/b.gguf_file")
+    mc = build(tmp_path, {"model": model, "shard": [a, b] if as_list else f"{a},{b}"})
+    assert mc.shards == [Path(a), Path(b)]
+
+
+def test_home_relative_model_and_shards_expanded(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    files(tmp_path, "LLM/a.gguf", "e/a.gguf_file", "e/b.gguf_file")
+    mc = build(tmp_path, {"model": "~/LLM/a.gguf", "shard": "~/e/a.gguf_file,~/e/b.gguf_file",
+                          "settings": {"override_tensor": "per_layer_token_embd=CPU"}})
+    assert mc.model_path == tmp_path / "LLM/a.gguf"
+    assert mc.fixed["shard"] == f"{tmp_path}/e/a.gguf_file,{tmp_path}/e/b.gguf_file"
+    assert mc.settings["override_tensor"] == "per_layer_token_embd=CPU"
+
+
+# One model source per config
+
+def test_neither_source_names_model_and_hf(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="'model'.*'hf'"):
+        build(tmp_path, {"name": "X", "settings": {"ctx_size": 1}})
+
+
+def test_both_sources_rejected(tmp_path: Path) -> None:
+    (model,) = files(tmp_path, "a.gguf")
+    with pytest.raises(ConfigError, match="only one"):
+        build(tmp_path, {"model": model, "hf": "org/repo:Q8_0"})
+
+
+def test_unsupported_source_named(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="model_url"):
+        build(tmp_path, {"hf": "org/repo:Q8_0", "model_url": "https://x/a.gguf"})
+
+
+def test_shard_with_hf_needs_model(tmp_path: Path) -> None:
+    (shard,) = files(tmp_path, "ple.gguf_file")
+    with pytest.raises(ConfigError, match="'shard' needs 'model'"):
+        build(tmp_path, {"hf": "org/repo:Q4_K_M", "shard": shard})
+
+
+# Top-level keys are fixed per model id
+
+def test_preset_swapping_the_engram_rejected(tmp_path: Path) -> None:
+    model, shard, other = files(tmp_path, "a.gguf", "e1.gguf_file", "e2.gguf_file")
+    with pytest.raises(ConfigError, match=r"'shard'.*\[presets\.x\]"):
+        build(tmp_path, {"model": model, "shard": shard, "presets": {"x": {"shard": other}}})
+
+
+def test_shard_only_in_settings_belongs_at_top_level(tmp_path: Path) -> None:
+    model, shard = files(tmp_path, "a.gguf", "e.gguf_file")
+    with pytest.raises(ConfigError, match="'shard' in \\[settings\\] belongs at the top level"):
+        build(tmp_path, {"model": model, "settings": {"shard": shard}})
+
+
+def test_same_key_at_top_level_and_in_settings(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match=r"'jinja'.*\[settings\]"):
+        build(tmp_path, {"hf": "org/repo:Q8_0", "jinja": True, "settings": {"jinja": True}})
+
+
+def test_same_key_in_a_backend(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match=r"'jinja'.*\[backends\.rocm\]"):
+        build(tmp_path, {"hf": "org/repo:Q8_0", "jinja": True,
+                         "backends": {"rocm": {"jinja": False}}})
+
+
+# Local model files must exist
+
+def test_relative_model_path_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="'model' must be an absolute path"):
+        build(tmp_path, {"model": "LLM/a.gguf"})
+
+
+def test_missing_engram_named(tmp_path: Path) -> None:
+    (model,) = files(tmp_path, "a.gguf")
+    missing = str(tmp_path / "e" / "missing.gguf_file")
+    with pytest.raises(ConfigError, match=f"'shard'.*{missing}"):
+        build(tmp_path, {"model": model, "shard": missing})
+
+
+def test_missing_model_named(tmp_path: Path) -> None:
+    missing = str(tmp_path / "gone.gguf")
+    with pytest.raises(ConfigError, match=f"'model'.*{missing}"):
+        build(tmp_path, {"model": missing})
+
+
+def test_load_all_isolates_a_config_without_a_source(tmp_path: Path) -> None:
+    write(tmp_path, "good.toml", VALID_TOML)
+    bad = write(tmp_path, "bad.toml", 'name = "No source"\n[settings]\nctx_size = 1\n')
+    models, errors = load_all(tmp_path)
+    assert [m.id for m in models] == ["good"]
+    assert list(errors) == [bad]
+    assert "'model'" in errors[bad] and "'hf'" in errors[bad]
+
+
+def test_engram_replaces_the_embedding_split(tmp_path: Path) -> None:
+    # The engram layout leaves the per-layer embedding split out on purpose;
+    # llama.cpp checks split completeness, llamactl does not.
+    model, shard = files(tmp_path, "q4/X-00001-of-00002.gguf", "engram/ple.gguf_file")
+    assert not (tmp_path / "q4" / "X-00002-of-00002.gguf").exists()
+    path = write(tmp_path, "e.toml", f'model = "{model}"\nshard = "{shard}"\n')
+    mc = load_model(path)
+    from llamactl.core.mapper import build_server_argv
+    argv = build_server_argv(mc.fixed, mc.settings, "h", 1)
+    assert argv[:4] == ["--model", model, "--shard", shard]
+
+
+def test_readme_model_examples_load(tmp_path: Path, monkeypatch) -> None:
+    import re
+    readme = (Path(__file__).resolve().parents[2] / "README.md").read_text()
+    section = readme.split("### Models: `configs/models/<id>.toml`", 1)[1].split("\n## ", 1)[0]
+    blocks = re.findall(r"```toml\n(.*?)```", section, re.S)
+    assert len(blocks) == 2
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    hf_cfg = load_model(write(tmp_path, "hf.toml", blocks[0]))
+    assert hf_cfg.hf and hf_cfg.model_path is None
+    for line in blocks[1].splitlines():   # create the files the engram example names
+        if line.startswith(("model = ", "shard = ")):
+            files(tmp_path, line.split('"')[1].removeprefix("~/"))
+    engram = load_model(write(tmp_path, "engram.toml", blocks[1]))
+    assert engram.model_path is not None and engram.model_path.is_relative_to(tmp_path)
+    assert len(engram.shards) == 1

@@ -104,16 +104,49 @@ reasoning = "on"
 temp = 0.6
 ```
 
+A model given as a local file, with an engram (a higher-quant per-layer
+embedding file that stays in system RAM):
+
+```toml
+name = "Qwen4 35B A3B UD-Q4_K_XL + Q8_0 engram"
+model = "~/LLM/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+shard = "~/LLM/Qwen4-35B-A3B-GGUF/engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file"
+
+[settings]
+ctx_size = 131072
+n_cpu_moe = 34
+override_tensor = "per_layer_token_embd=CPU"
+```
+
 - **Keys are llama-server flags**: `snake_case` becomes `--kebab-case`, `true`
   is a bare flag, `false` omits it (`cram` → `-cram` and `hf` → `-hf` are the
   only exceptions). A flag added upstream needs no code change here.
+- **Model source**: set exactly one of `model` (a local GGUF path, `--model`)
+  or `hf` (`org/repo:QUANT`, `-hf`). The other llama-server sources (`hf_repo`,
+  `hf_file`, `model_url`, `docker_repo`) are rejected, because llamactl cannot
+  find a local file for them.
+- **Top-level keys are fixed for the model id**: every top-level key except
+  `name` (and the tables) is a flag that comes first in the argv. No
+  `[settings]`, preset or backend may set it again, and `model`, `hf` and
+  `shard` are only allowed at the top level. A different engram or quant
+  therefore gets its own model file, so each `results/<id>/` folder stays
+  tied to one set of weights.
+- **Engrams**: `shard` (`--shard`) needs `model`, not `hf`. It takes one path,
+  comma-separated paths, or a list. With an engram, `model` names the first
+  split and the split that held the per-layer embeddings may be absent;
+  llama.cpp checks that, not llamactl.
+- **Paths**: a leading `~/` is expanded to your home folder in every string
+  value (each list element and each comma-separated element). After that,
+  `model` and every `shard` must be absolute and must exist, or the config
+  fails to load (and shows as an error in every command).
 - Layering: `[settings]` → `[presets.<name>]` → `[backends.<backend>]` →
   command-line overrides (`--set key=value`).
 - Leave `n_gpu_layers` out (or at `-1`) unless you mean it: any other value, and
   any `n_cpu_moe`, turns off llama.cpp's own `--fit` memory sizing.
-- The model file is found in the local caches (`llama_cache`, then the Hugging
-  Face hub layout); nothing is downloaded by `plan`. A model must have been
-  fetched once, e.g. by starting it with `run.py`.
+- For an `hf` model, the file is found in the local caches (`llama_cache`, then
+  the Hugging Face hub layout); nothing is downloaded by `plan`. A model must
+  have been fetched once, e.g. by starting it with `run.py`. A `model` path is
+  used as given.
 
 ## Commands
 
