@@ -51,6 +51,48 @@ backs it with system RAM (GTT). Reported VRAM then plateaus while generation
 speed collapses. `sweep` flags a GTT increase as `spill?`, and comparing
 measured VRAM with the projection shows the same thing.
 
+**Margins for memory the projection can't see.** `plan` adds each as a printed
+`margin` line to every GPU total; `--extra GIB` replaces all of them:
+
+| Setting | Margin |
+|---|---|
+| `spec_type` or `model_draft` | +0.75 GiB (MTP / draft context; short at large contexts, see `spec_type`) |
+| a projector file next to the model, or `mmproj`, without `no_mmproj` | +1.10 GiB |
+| `moe_cache_mib = N` (N > 0) | +N MiB (`--moe-cache-mib`: a GPU cache for the MoE experts kept on the CPU) |
+
+---
+
+## Where host RAM goes
+
+The `Host` row of `llama-fit-params` has the same three parts: model (the
+weights kept on the CPU, including any `shard` such as an engram), context and
+compute. `llamactl plan` splits it into two columns:
+
+| Column | What it is | Must fit RAM? |
+|---|---|---|
+| **resident** | host context + compute, plus the CPU-side weights when `load_mode` is not `auto`/`mmap` (unset counts as `auto`) | yes |
+| **streamed** | CPU-side weights mapped from the file (`load_mode` unset, `auto`, `mmap`), and every `shard` in any load mode | no: the kernel drops these pages and reads them back from storage, at a speed cost |
+
+The host RAM budget is `MemAvailable now − ram_reserve_gb` (`configs/llamactl.toml`,
+default 4.0), or `--ram-budget GIB`. A row whose resident memory is above it is
+marked `ram-over` and is never the suggestion, even when it fits VRAM. A larger
+`n_cpu_moe` only moves more weights to the CPU, so `plan` then prints no
+suggestion and, for `load_mode = "none"`, points to `load_mode = "mmap"`.
+
+Example (b13111, `qwen4-35b-a3b-ple`, `n_cpu_moe 35`, ctx 130048): the Host row is
+`38824 = 38615 + 0 + 209` MiB, of which the engram file is 20752 MiB. With
+`mmap` that is 0.20 GiB resident and 37.71 GiB streamed; with `none` it is
+17.65 GiB resident (the experts pinned) and 20.27 GiB streamed (the engram).
+Re-derive the Host row with the model and engram paths from
+`configs/models/qwen4-35b-a3b-ple.toml`:
+
+```bash
+llama-fit-params -m <…-00001-of-00002.gguf> --shard <…engram-Q8_0.gguf_file> \
+  --ctx-size 130048 --batch-size 4096 --ubatch-size 2048 --n-cpu-moe 35 \
+  --parallel 1 --flash-attn on --override-tensor per_layer_token_embd=CPU \
+  --cache-type-k q8_0 --cache-type-v q8_0 -fit off -lv 4
+```
+
 ---
 
 ## Parameters that decide fit
@@ -500,7 +542,8 @@ in one go. By hand:
    desktop (`reserve_gb`, or `--reserve`).
 3. `python -m llamactl plan MODEL`:
    - MoE: smallest `n_cpu_moe` per context;
-   - dense: largest context per KV type.
+   - dense: largest context per KV type;
+   - per row: host RAM resident and streamed; `ram-over` rows are not suggested.
 4. Confirm the suggestion with the `sweep` command `plan` prints, adding
    `--fill 90` to check the context once it is nearly full. Look at:
    - `VRAM` vs `proj`;

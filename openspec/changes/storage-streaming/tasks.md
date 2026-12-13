@@ -14,10 +14,10 @@ and the user's approval first.
 
 ## 2. Plan: host split, RAM check, MoE-cache margin (`core/project.py`, `plan_cli.py`)
 
-- [ ] 2.1 Parse the Host row into `host_model`, `host_context` and `host_compute`, and add `host_split(p, settings, shard_bytes)` with the table in design D7 (the shard is subtracted from the Host model column). Verify the scenarios "mmap weights are streamed", "Pinned weights are resident" and "Engram is streamed" in `test_project.py`, using the b13111 Host row `38824 = 38615 + 0 + 209` and a 21760487616-byte shard. Then run `python -m pytest -q` and `pyright`.
-- [ ] 2.2 `plan` prints resident and streamed host memory per row, marks a row `ram-over` when resident exceeds the host budget, and never suggests a `ram-over` row. Verify the scenario "Pinned weights do not fit RAM" in `test_plan_cli.py`. Then run `python -m pytest -q` and `pyright`.
-- [ ] 2.3 Add the MoE-cache margin (`moe_cache_mib` MiB when > 0) to `unprojected()` and to the plan's margins; `--extra` still replaces all margins. Verify the scenarios "MoE cache margin" and "No MoE cache" in `test_plan_cli.py`, and that "MTP margin changes the answer" still passes. Then run `python -m pytest -q` and `pyright`.
-- [ ] 2.4 Document the host columns and the MoE-cache margin in the `plan` section of `docs/tuning-guide.md`, and in the `plan` line of `AGENTS.md`. Verify by reading both back.
+- [x] 2.1 Parse the Host row into `host_model`, `host_context` and `host_compute`, and add `host_split(p, settings, shard_bytes)` with the table in design D7 (the shard is subtracted from the Host model column). Verify the scenarios "mmap weights are streamed", "Pinned weights are resident" and "Engram is streamed" in `test_project.py`, using the b13111 Host row `38824 = 38615 + 0 + 209` and a 21760487616-byte shard. Then run `python -m pytest -q` and `pyright`.
+- [x] 2.2 `plan` prints resident and streamed host memory per row, marks a row `ram-over` when resident exceeds the host budget, and never suggests a `ram-over` row. Verify the scenario "Pinned weights do not fit RAM" in `test_plan_cli.py`. Then run `python -m pytest -q` and `pyright`.
+- [x] 2.3 Add the MoE-cache margin (`moe_cache_mib` MiB when > 0) to `unprojected()` and to the plan's margins; `--extra` still replaces all margins. Verify the scenarios "MoE cache margin" and "No MoE cache" in `test_plan_cli.py`, and that "MTP margin changes the answer" still passes. Then run `python -m pytest -q` and `pyright`.
+- [x] 2.4 Document the host columns and the MoE-cache margin in the `plan` section of `docs/tuning-guide.md`, and in the `plan` line of `AGENTS.md`. Verify by reading both back.
 
 ## 3. The measured VRAM gap (design D8; needs a launch)
 
