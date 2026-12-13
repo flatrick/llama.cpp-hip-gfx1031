@@ -13,6 +13,7 @@ from pathlib import Path
 from llamactl.cli_common import (
     CliError,
     add_budget_args,
+    add_cold_arg,
     add_filler_arg,
     add_model_args,
     build_tools,
@@ -22,6 +23,7 @@ from llamactl.cli_common import (
     local_model,
     model_files,
     make_projector,
+    page_files,
 )
 from llamactl.core import results as results_store
 from llamactl.core import sweep as sw
@@ -58,17 +60,26 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
                        help="send chat_template_kwargs.enable_thinking on the speed and fill "
                             "requests; both measures off, then on, without a relaunch "
                             "(default: send nothing, the server's own reasoning setting)")
+        add_cold_arg(p)
         p.add_argument("--json", type=Path, metavar="PATH", help="also write results as JSON")
         p.add_argument("--no-save", action="store_true", help="don't write results/")
         p.set_defaults(repo_root=repo_root, func=run)
 
+    def ram_cap(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--ram-cap", type=float, nargs="+", metavar="GIB",
+                       help="run every arm once per cap with MemoryMax=GIB (no swap) on its "
+                            "scope, labelled `cap<N>G`; needs a native launch and the memory "
+                            "controller (stands in for other processes taking RAM)")
+
     ctx = kinds.add_parser("ctx", help="VRAM vs context size; largest context inside the budget")
     common(ctx)
+    ram_cap(ctx)
     ctx.add_argument("--values", type=int, nargs="+",
                      default=[16384, 32768, 65536, 131072], help="context sizes to try")
 
     moe = kinds.add_parser("moe", help="smallest n_cpu_moe that fits the budget")
     common(moe)
+    ram_cap(moe)
     moe.add_argument("--values", type=int, nargs="+", default=[36, 33, 30, 27, 24, 20],
                      help="n_cpu_moe values to try (run high to low)")
     moe.add_argument("--ctx-size", type=int, help="fixed context (default: model's)")
@@ -95,6 +106,7 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
 
     fit = kinds.add_parser("fit", help="let upstream --fit size ctx/layers/MoE; report its choice")
     common(fit)
+    ram_cap(fit)
     fit.add_argument("--fit-target", type=int, default=1024, metavar="MIB",
                      help="VRAM to leave free per device (default: 1024)")
     fit.add_argument("--fit-ctx", type=int, default=4096, metavar="N",
@@ -183,6 +195,10 @@ def format_row(r: sw.ArmResult) -> str:
     hn = host_note(r)
     if hn:
         notes.append(hn)
+    cached = [v for v in r.page_cache_before.values() if v is not None]
+    if r.page_cache_before:
+        notes.append(f"{sum(cached) / 1e9:.1f} GB of the model files cached before launch"
+                     if cached else "page cache of the model files unknown (fincore)")
     if notes:
         cells += "  (" + "; ".join(notes) + ")"
     if r.fill_tokens is not None or r.fill_error:
@@ -346,6 +362,17 @@ def run(args: argparse.Namespace) -> int:
     else:
         arms = [sw.fit_arm(args.fit_target, args.fit_ctx)]
 
+    caps = getattr(args, "ram_cap", None)
+    if caps:
+        if any(c <= 0 for c in caps):
+            raise CliError("--ram-cap values must be positive (GiB)")
+        reason = "containers run in the runtime's cgroup" if mode == "container" \
+            else sw.scope_unavailable()
+        if reason:
+            raise CliError(f"--ram-cap needs a native launch in a scope with the memory "
+                           f"controller: {reason}")
+        arms = sw.with_caps(arms, caps)
+
     projector: Projector | None
     main_gguf: Path | None = None
     try:
@@ -356,6 +383,9 @@ def run(args: argparse.Namespace) -> int:
         projector = None
         print(f"(no projection column: {exc})", file=sys.stderr)
 
+    opts.cold = bool(getattr(args, "cold", False))
+    opts.page_files = page_files(ctx, main_gguf)
+
     try:
         env = sw.make_env(global_cfg=global_cfg, model=model, backend=backend, mode=mode,
                           state_dir=args.repo_root / "state", image=image,
@@ -365,6 +395,8 @@ def run(args: argparse.Namespace) -> int:
 
     print(f"{model.id} · {backend}/{mode} · {budget.describe()}")
     print(budget.describe_host())
+    print(f"page cache: {opts.page_cache}"
+          + (" (model files dropped before every launch)" if opts.cold else ""))
     print("VRAM/GTT = this server's own allocation; proj = llama-fit-params projection "
           "(excludes MTP/mmproj); free = whole GPU after load;\n"
           "RAM = resident host memory of the server's cgroup (anon + shmem, GiB); "
@@ -385,7 +417,9 @@ def run(args: argparse.Namespace) -> int:
         print("\ninterrupted (the current arm's server was stopped)", file=sys.stderr)
         return 130
 
-    if args.sweep_kind == "ctx":
+    if caps and args.sweep_kind in ("ctx", "moe"):
+        print(f"\nRAM-cap sweep: compare the rows per cap; no {args.sweep_kind} suggestion")
+    elif args.sweep_kind == "ctx":
         _print_ctx_summary(results, budget.gib)
     elif args.sweep_kind == "moe":
         _print_moe_summary(results, model.id)
@@ -399,7 +433,8 @@ def run(args: argparse.Namespace) -> int:
             "stream_gb": global_cfg.stream_gb,
             "fill_pct": args.fill, "filler_sha256": fill_sha,
             "filler_kind": args.filler if args.fill else None,
-            "filler_mismatches": fill_mismatches, "thinking": args.thinking}
+            "filler_mismatches": fill_mismatches, "thinking": args.thinking,
+            "ram_caps_gib": caps or None, "page_cache": opts.page_cache}
     if args.sweep_kind == "slots":
         meta["slot_ctx"] = args.slot_ctx
     if args.json:

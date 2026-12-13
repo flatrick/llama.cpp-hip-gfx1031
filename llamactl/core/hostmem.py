@@ -13,9 +13,10 @@ import datetime
 import os
 import re
 import shutil
+import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -364,3 +365,41 @@ class HostMonitor:
             majflt=totals.majflt, read_bytes=totals.read_bytes,
             refault_file_pages=totals.refault_file_pages,
             oom_kill=oom, memory_max=self.memory_max)
+
+
+# ── page cache of the model files ────────────────────────────────────────────
+
+def drop_page_cache(paths: Sequence[Path]) -> None:
+    """Drop the files' clean pages from the page cache (posix_fadvise DONTNEED;
+    no root needed). Dirty pages and tmpfs files stay."""
+    for p in paths:
+        fd = os.open(p, os.O_RDONLY)
+        try:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        finally:
+            os.close(fd)
+
+
+FincoreRunner = Callable[[list[str]], "subprocess.CompletedProcess[str] | None"]
+
+
+def _run_fincore(cmd: list[str]) -> subprocess.CompletedProcess[str] | None:
+    if shutil.which("fincore") is None:
+        return None
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def cached_bytes(paths: Sequence[Path],
+                 runner: FincoreRunner = _run_fincore) -> dict[str, int | None]:
+    """Bytes of each file in the page cache (`fincore --bytes --noheadings --output
+    RES`); None when fincore is missing or cannot read the file (cachestat needs
+    an owned or writable file)."""
+    out: dict[str, int | None] = {}
+    for p in paths:
+        r = runner(["fincore", "--bytes", "--noheadings", "--output", "RES", str(p)])
+        text = r.stdout.strip() if r is not None and r.returncode == 0 else ""
+        out[str(p)] = int(text) if text.isdigit() else None
+    return out

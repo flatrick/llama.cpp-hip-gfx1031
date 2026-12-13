@@ -9,7 +9,7 @@ calculate by hand:
 
 ```bash
 python -m llamactl plan MODEL           # llama.cpp's own projection, seconds, no launch
-python -m llamactl sweep ctx|moe MODEL  # real launches: VRAM, GTT spill, granted ctx, tok/s
+python -m llamactl sweep ctx|moe MODEL  # real launches: VRAM, GTT spill, host RAM, SSD reads, granted ctx, tok/s
 ```
 
 Settings are written in model TOMLs with the flag name as the key
@@ -78,6 +78,22 @@ Two verdicts follow from them, checked after `over` and before `tight`:
 Without the scope (no `systemd-run`, no delegated memory controller) or in a
 container, both columns show `-`, the note names the reason (`host: …`), and
 neither verdict applies.
+
+**Less RAM: `--ram-cap`.** `sweep ctx|moe|fit … --ram-cap 16 8` runs every arm
+once per cap, with `MemoryMax` set to the cap and no swap on the server's
+scope (labels `35 cap16G`, `35 cap8G`). That answers "how fast with N GiB left
+for the model". A cap stands in for other programs taking RAM; it has not been
+compared with real pressure from another program. A server the cap kills
+(`oom_kill` in `memory.events`) is `fail` with the cap in the error. Without
+the memory controller, `--ram-cap` stops before any launch.
+
+**Cold or warm page cache: `--cold`.** By default (`warm`) a launch finds
+whatever the kernel still caches of the model files, so a second run loads and
+answers faster than the first. `--cold` drops the model file, shards and
+`model_draft` from the page cache before every launch (`posix_fadvise`
+`DONTNEED`: clean pages only, no root). Every result records `page_cache:
+cold|warm` and, per arm, the bytes of each file cached just before launch
+(`fincore`; `null` when `fincore` is missing or cannot read the file).
 
 **Margins for memory the projection can't see.** `plan` adds each as a printed
 `margin` line to every GPU total; `--extra GIB` replaces all of them:
