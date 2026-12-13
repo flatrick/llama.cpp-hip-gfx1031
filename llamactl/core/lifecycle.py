@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from llamactl.core.config import ConfigError, GlobalConfig, ModelConfig
+from llamactl.core.hostmem import ScopeSpec
 from llamactl.core.mapper import build_server_argv
 from llamactl.core.runtime import (
     Runner,
@@ -59,6 +60,7 @@ class ServerInfo:
     container_name: str | None = None
     log_path: str | None = None
     pid: int | None = None
+    scope: ScopeSpec | None = None  # native launch in a transient user scope
 
 
 # ── Private helpers ───────────────────────────────────────────────────────────
@@ -270,9 +272,12 @@ def launch_native(
     state_dir: Path,
     spawner: NativeSpawner = _default_spawner,
     has_gfx1031: Callable[[str], bool] = hip_build_has_target,
+    scope: ScopeSpec | None = None,
 ) -> ServerInfo:
     """
     Builds cmd: [binary, *build_server_argv(model.fixed, resolved_settings, "0.0.0.0", port)]
+    With `scope`, the cmd is prefixed with `systemd-run --user --scope … --` so the
+    server runs in its own cgroup (same PID: systemd-run execs it in place).
     env_extra: ROCm only — native_rocm_env(): HSA_OVERRIDE_GFX_VERSION=10.3.0
     unless the build has gfx1031 code or the override is already set.
     log_path: state_dir / "logs" / f"{started_at.replace(':', '-')}-{model.id}.log"
@@ -286,6 +291,8 @@ def launch_native(
     started_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
     cmd = [binary, *build_server_argv(model.fixed, resolved_settings, host, port)]
+    if scope is not None:
+        cmd = [*scope.command(), *cmd]
 
     env_extra: dict[str, str] = {}
     if backend == "rocm":
@@ -318,6 +325,7 @@ def launch_native(
         started_at=started_at,
         log_path=str(log_path),
         pid=pid,
+        scope=scope,
     )
 
 

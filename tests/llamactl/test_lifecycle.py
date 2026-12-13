@@ -368,6 +368,49 @@ def test_launch_native_returns_server_info(tmp_path):
     assert info.log_path is not None
 
 
+def _scoped_cmd(tmp_path, scope) -> tuple[list[str], ServerInfo]:
+    spawned: list[list[str]] = []
+    info = launch_native(
+        global_cfg=_global_cfg(), model=_model(), resolved_settings={"ctx_size": 4096},
+        backend="vulkan", preset="", binary="/usr/bin/llama-server", state_dir=tmp_path,
+        spawner=lambda cmd, env, log: spawned.append(cmd) or 4242, scope=scope)
+    return spawned[0], info
+
+
+def test_launch_native_unscoped_cmd_unchanged(tmp_path):
+    cmd, info = _scoped_cmd(tmp_path, None)
+    assert cmd[0] == "/usr/bin/llama-server" and "systemd-run" not in cmd
+    assert info.scope is None
+
+
+def test_launch_native_in_scope_without_cap(tmp_path):
+    from llamactl.core.hostmem import ScopeSpec
+    plain, _ = _scoped_cmd(tmp_path, None)
+    cmd, info = _scoped_cmd(tmp_path, ScopeSpec("llamactl-m-1"))
+    assert cmd == ["systemd-run", "--user", "--scope", "-q", "--collect",
+                   "--unit", "llamactl-m-1", "--", *plain]
+    assert info.scope == ScopeSpec("llamactl-m-1") and info.pid == 4242
+
+
+def test_launch_native_in_scope_with_cap(tmp_path):
+    from llamactl.core.hostmem import ScopeSpec
+    plain, _ = _scoped_cmd(tmp_path, None)
+    cmd, _ = _scoped_cmd(tmp_path, ScopeSpec("llamactl-m-2", 8.0))
+    assert cmd == ["systemd-run", "--user", "--scope", "-q", "--collect",
+                   "--unit", "llamactl-m-2", "-p", f"MemoryMax={8 * 1024 ** 3}",
+                   "-p", "MemorySwapMax=0", "--", *plain]
+
+
+def test_two_scoped_launches_get_different_units(tmp_path):
+    import datetime
+    from llamactl.core.hostmem import ScopeSpec, scope_unit
+    t = datetime.datetime(2026, 12, 13, tzinfo=datetime.timezone.utc)
+    a, _ = _scoped_cmd(tmp_path, ScopeSpec(scope_unit("m", 1, t)))
+    b, _ = _scoped_cmd(tmp_path, ScopeSpec(scope_unit("m", 2, t)))
+    unit = lambda c: c[c.index("--unit") + 1]  # noqa: E731
+    assert unit(a) != unit(b)
+
+
 # ── stop_server ───────────────────────────────────────────────────────────────
 
 def test_stop_server_container_calls_runtime_stop():

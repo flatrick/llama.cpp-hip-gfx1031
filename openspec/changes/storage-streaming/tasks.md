@@ -26,9 +26,9 @@ and the user's approval first.
 
 ## 4. Scoped launches (`core/lifecycle.py`, `core/hostmem.py`)
 
-- [ ] 4.1 Add `ScopeSpec` (unit name, optional `MemoryMax`) and the scope availability check (`systemd-run` on PATH, `memory` in the user manager's `cgroup.controllers`) to `core/hostmem.py` (design D2). Verify the scenario "No memory controller" for the check in `test_hostmem.py` with a fake cgroup tree. Then run `python -m pytest -q` and `pyright`.
-- [ ] 4.2 `launch_native` takes `scope: ScopeSpec | None`. With a scope, it prefixes `systemd-run --user --scope -q --collect --unit <unit>`, adding `-p MemoryMax=<cap> -p MemorySwapMax=0` when a cap is set. Without one, the command is unchanged, so `run.py` is unaffected. Verify in `test_lifecycle.py` with a recording spawner: the argv with and without a cap, the unchanged argv for `scope=None`, and a unit name that differs between two launches. Then run `python -m pytest -q` and `pyright`.
-- [ ] 4.3 Add `cgroup_of(pid)`, which polls `/proc/<pid>/cgroup` until it names the unit and gives up after 5 s with `scope not joined`. Verify both outcomes in `test_hostmem.py` with a fake `/proc` and a fake clock. Then run `python -m pytest -q` and `pyright`.
+- [x] 4.1 Add `ScopeSpec` (unit name, optional `MemoryMax`) and the scope availability check (`systemd-run` on PATH, `memory` in the user manager's `cgroup.controllers`) to `core/hostmem.py` (design D2). Verify the scenario "No memory controller" for the check in `test_hostmem.py` with a fake cgroup tree. Then run `python -m pytest -q` and `pyright`.
+- [x] 4.2 `launch_native` takes `scope: ScopeSpec | None`. With a scope, it prefixes `systemd-run --user --scope -q --collect --unit <unit>`, adding `-p MemoryMax=<cap> -p MemorySwapMax=0` when a cap is set. Without one, the command is unchanged, so `run.py` is unaffected. Verify in `test_lifecycle.py` with a recording spawner: the argv with and without a cap, the unchanged argv for `scope=None`, and a unit name that differs between two launches. Then run `python -m pytest -q` and `pyright`.
+- [x] 4.3 Add `cgroup_of(pid)`, which polls `/proc/<pid>/cgroup` until it names the unit and gives up after 5 s with `scope not joined`. Verify both outcomes in `test_hostmem.py` with a fake `/proc` and a fake clock. Then run `python -m pytest -q` and `pyright`.
 
 ## 5. Host evidence in sweeps (`core/hostmem.py`, `core/sweep.py`)
 
