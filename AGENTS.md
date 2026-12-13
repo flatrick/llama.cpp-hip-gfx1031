@@ -29,7 +29,10 @@ Plan and progress: `docs/plan-fit-finder.md`.
 - Every command saves `results/<model>/<UTC>-<kind>.json` with build/GPU evidence.
 - `python run.py --model MODEL`: start a config (native; `--container` for images); `--script [PATH]` saves it as a bash script instead.
 - Configs: `configs/llamactl.toml` (`reserve_gb`, defaults) and
-  `configs/models/<id>.toml` (keys are llama-server flags).
+  `configs/models/<id>.toml` (keys are llama-server flags). The model is either
+  `model` (local GGUF path, `~/` expanded, must exist) or `hf`; an engram adds
+  `shard` (needs `model`). Top-level keys are fixed per model id: no
+  `[settings]`, preset or backend may set them again.
 
 ## Key Parameters
 - **`ctx_size`**: largest VRAM lever after weights (KV cache is pre-allocated). No effect on generation speed by itself.

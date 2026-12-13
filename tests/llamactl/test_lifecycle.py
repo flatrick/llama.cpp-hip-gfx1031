@@ -452,3 +452,45 @@ def test_log_tail_keeps_last_non_blank_lines() -> None:
     assert log_tail(log, 2) == "load 2\nggml_cuda: out of memory"
     assert log_tail(log) == "load 1\nload 2\nggml_cuda: out of memory"
     assert log_tail("") == ""
+
+
+# ── model_mounts ──────────────────────────────────────────────────────────────
+
+def _launch_with(model: ModelConfig) -> list[str]:
+    captured: list[list[str]] = []
+    launch_container(runtime="/usr/bin/podman", global_cfg=_global_cfg(), model=model,
+                     resolved_settings={"ctx_size": 4096}, backend="rocm", preset="",
+                     image=DEFAULT_ROCM_IMAGE, runner=_launch_runner(captured))
+    return _run_cmd(captured)
+
+
+def _ro_mounts(cmd: list[str]) -> list[str]:
+    return [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "-v" and cmd[i + 1].endswith(":ro")]
+
+
+def test_model_and_engram_in_two_folders_mounted_read_only():
+    model = _model(fixed={"model": "/m/q4/a.gguf", "shard": "/m/engram/e.gguf_file"})
+    cmd = _launch_with(model)
+    assert _ro_mounts(cmd) == ["/m/engram:/m/engram:ro", "/m/q4:/m/q4:ro"]
+    image_at = cmd.index(DEFAULT_ROCM_IMAGE)
+    assert cmd[image_at + 1:image_at + 5] == ["--model", "/m/q4/a.gguf",
+                                              "--shard", "/m/engram/e.gguf_file"]
+
+
+def test_shared_folder_mounted_once():
+    model = _model(fixed={"model": "/m/x/a.gguf", "shard": "/m/x/e.gguf_file"})
+    assert _ro_mounts(_launch_with(model)) == ["/m/x:/m/x:ro"]
+
+
+def test_hf_config_gets_no_extra_mounts():
+    assert _ro_mounts(_launch_with(_model())) == []
+
+
+def test_run_py_container_groups_mount_the_model_folders():
+    import run
+    model = _model(fixed={"model": "/m/q4/a.gguf", "shard": "/m/engram/e.gguf_file"})
+    groups = run.container_groups("/usr/bin/podman", model, {}, "rocm", "img",
+                                  _global_cfg(), "0.0.0.0", 8080)
+    assert ["-v", "/m/engram:/m/engram:ro"] in groups and ["-v", "/m/q4:/m/q4:ro"] in groups
+    native = run.native_groups("/usr/bin/llama-server", model, {}, "0.0.0.0", 8080)
+    assert groups[groups.index(["img"]) + 1:] == native[1:]   # same server argv

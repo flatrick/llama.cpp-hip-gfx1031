@@ -160,6 +160,14 @@ def resolve_image(model: ModelConfig, backend: str, override: str | None = None)
     return DEFAULT_VULKAN_IMAGE
 
 
+def model_mounts(model: ModelConfig) -> list[list[str]]:
+    """Read-only bind mounts for a config's local `model` and `shard` files: each
+    distinct folder once, sorted, at the same path inside the container, so the
+    server argv stays identical to the native one. An `hf` config gets none."""
+    files = ([model.model_path] if model.model_path is not None else []) + model.shards
+    return [["-v", f"{d}:{d}:ro"] for d in sorted({str(p.parent) for p in files})]
+
+
 def launch_container(
     runtime: str,
     global_cfg: GlobalConfig,
@@ -178,6 +186,7 @@ def launch_container(
         [ROCm: --device /dev/kfd --device /dev/dri --group-add video --group-add render]
         [Vulkan: device_flags + group_flags from dri_flags_fn()]
         -v {hf_cache}:/root/.cache/huggingface -v {llama_cache}:/root/.cache/llama.cpp
+        [model_mounts(model): -v DIR:DIR:ro per folder of model / shard]
         -p {port}:{port}
         {image}
         [build_server_argv output]
@@ -225,6 +234,7 @@ def launch_container(
     cmd += [
         "-v", f"{global_cfg.hf_cache}:/root/.cache/huggingface",
         "-v", f"{global_cfg.llama_cache}:/root/.cache/llama.cpp",
+        *(tok for group in model_mounts(model) for tok in group),
         "-p", f"{port}:{port}",
         image,
         *build_server_argv(model.fixed, resolved_settings, "0.0.0.0", port),

@@ -34,8 +34,8 @@ Each group is one commit. Every task ends with `python -m pytest -q` and
 
 ## 7. Container mounts (`core/lifecycle.py`, `run.py`, AGENTS.md)
 
-- [ ] 7.1 Add `lifecycle.model_mounts(model)`, which returns sorted, distinct `-v DIR:DIR:ro` groups. Call it from `launch_container` and from `run.py container_groups`, after the cache mounts (design D8). Verify the scenarios "Model and engram in two folders" and "Shared folder mounted once" in `test_lifecycle.py`, and that an `hf` config gets no extra mounts. Then run `python -m pytest -q` and `pyright`.
-- [ ] 7.2 Update the `Configs:` line in `AGENTS.md` to say `model` (local path) or `hf`, with `shard` for engrams. Verify by reading the line back.
+- [x] 7.1 Add `lifecycle.model_mounts(model)`, which returns sorted, distinct `-v DIR:DIR:ro` groups. Call it from `launch_container` and from `run.py container_groups`, after the cache mounts (design D8). Verify the scenarios "Model and engram in two folders" and "Shared folder mounted once" in `test_lifecycle.py`, and that an `hf` config gets no extra mounts. Then run `python -m pytest -q` and `pyright`.
+- [x] 7.2 Update the `Configs:` line in `AGENTS.md` to say `model` (local path) or `hf`, with `shard` for engrams. Verify by reading the line back.
 
 ## 8. Integration on this machine (needs the user's go-ahead)
 
