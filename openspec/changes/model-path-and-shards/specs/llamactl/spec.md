@@ -135,7 +135,7 @@ When a config sets `model`, the local GGUF SHALL be that path. When it sets `hf`
 - **THEN** the llama-fit-params command contains `-m /m/a.gguf --shard /e/ple.gguf_file`
 
 ### Requirement: Bench engine selection
-`llamactl bench` SHALL accept `--engine auto|server|llama-bench` (default `auto`). `auto` SHALL choose `server` when the resolved settings set `spec_type` to anything but `none`, or set `model_draft`, or the config sets `shard`, and `llama-bench` otherwise. `--engine llama-bench` with `shard` SHALL fail before launch, because llama-bench has no `--shard` flag. The output header and the saved result SHALL name the engine used.
+`llamactl bench` SHALL accept `--engine auto|server|llama-bench` (default `auto`). `auto` SHALL choose `server` when the resolved settings set `spec_type` to anything but `none`, or set `model_draft`, or the config sets `shard`, and `llama-bench` otherwise. `--engine llama-bench` with `shard` SHALL fail before launch, because llama-bench has no `--shard` flag. `find` SHALL time its winner with the same choice. The output header and the saved result SHALL name the engine used.
 
 #### Scenario: MTP model defaults to the server engine
 - WHEN `bench` runs without `--engine` on settings with `spec_type = "draft-mtp"`
@@ -156,6 +156,10 @@ When a config sets `model`, the local GGUF SHALL be that path. When it sets `hf`
 #### Scenario: llama-bench refused for an engram model
 - **WHEN** `bench --engine llama-bench` runs on a config with `shard`
 - **THEN** it exits with an error naming `--shard` before launching anything
+
+#### Scenario: find times an engram winner through the server
+- **WHEN** `find` reaches its speed step on a config with `model` and `shard`
+- **THEN** it uses the server engine and records `bench_engine: server`
 
 ### Requirement: Results store
 `plan`, `sweep` and `bench` SHALL write `results/<model>/<UTC timestamp>-<kind>.json` unless `--no-save` is given, containing the resolved settings, the results, and evidence of what was measured: llama.cpp build and commit, GPU targets, kernel, ROCm version, GPU memory in use before the run, and `model_files`, the resolved path and byte size of the model file and of each shard. Two results in the same second SHALL NOT overwrite each other.

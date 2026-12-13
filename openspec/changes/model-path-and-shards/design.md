@@ -118,9 +118,18 @@ and the user chose the generic rule.
 
 ### D4. One function for the local files
 
-`cli_common.local_model` returns `model.model_path` when it is set. Otherwise it
-calls `resolve_gguf_path(model.hf)`. A new `model_files(ctx)` returns the main
-file plus `model.shards`, with byte sizes, for results and mounts.
+`cli_common.model_gguf(ctx)` returns `model.model_path` when it is set.
+Otherwise it calls `resolve_gguf_path(model.hf)` and raises `CliError` when the
+model is not in the caches. `local_model` reads the model facts from that file.
+
+`model_files(ctx, main=None)` returns the main file plus `model.shards`, each as
+`{"path", "bytes"}`, for the results store. Callers pass the file `local_model`
+already found as `main`, so the caches are not searched twice. Without `main`,
+it calls `model_gguf`; if that fails, the main entry is `{"path": None,
+"bytes": None}` instead of an error, because `sweep` keeps running when an
+`hf` model is not in the caches (it only drops the projection column) and must
+still save its result. Container mounts do not use `model_files`; they read
+`model.model_path` and `model.shards` directly (D8).
 
 ### D5. Projector takes the shard paths
 
