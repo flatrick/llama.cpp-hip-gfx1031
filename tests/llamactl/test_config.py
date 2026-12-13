@@ -9,6 +9,7 @@ from llamactl.core.config import (
     GlobalConfig,
     ModelConfig,
     _build_model_config,
+    expand_home,
     load_all,
     load_global,
     load_model,
@@ -258,3 +259,39 @@ def test_resolve_settings_returns_deep_copy():
     resolved["ctx_size"] = 999
     assert mc.settings["stop"] == ["</s>"]
     assert mc.settings["ctx_size"] == 4096
+
+
+# ── ~/ expansion ──────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def home_u(monkeypatch):
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/home/u")))
+
+
+def test_expand_home_model_path(home_u) -> None:
+    assert expand_home("~/LLM/a.gguf") == "/home/u/LLM/a.gguf"
+
+
+def test_expand_home_comma_separated_shards(home_u) -> None:
+    assert expand_home("~/e/a.gguf_file,~/e/b.gguf_file") == \
+        "/home/u/e/a.gguf_file,/home/u/e/b.gguf_file"
+
+
+def test_expand_home_recurses_into_lists_and_tables(home_u) -> None:
+    data = {"shard": ["~/e/a", "/abs/b"], "settings": {"lora": ["~/l.gguf"]}}
+    assert expand_home(data) == {"shard": ["/home/u/e/a", "/abs/b"],
+                                 "settings": {"lora": ["/home/u/l.gguf"]}}
+
+
+@pytest.mark.parametrize("value", [
+    "per_layer_token_embd=CPU",   # other values untouched
+    "~user/a.gguf",               # other users' homes are not expanded
+    "/m/~/a.gguf",                # ~ in mid-element
+    "a,b~/c",                     # ~/ not at the start of an element
+])
+def test_expand_home_leaves_other_values(home_u, value: str) -> None:
+    assert expand_home(value) == value
+
+
+def test_expand_home_keeps_non_strings(home_u) -> None:
+    assert expand_home({"n": 4096, "on": True, "x": 0.5}) == {"n": 4096, "on": True, "x": 0.5}

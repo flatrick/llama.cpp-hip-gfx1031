@@ -41,6 +41,25 @@ class ModelConfig:
     path: Path
 
 
+def expand_home(value: Any) -> Any:
+    """Replace a leading `~/` with the home folder, recursively.
+
+    llama-server gets its argv without a shell, and llama.cpp does not expand `~`
+    for `-m` or `--shard`, so llamactl does it. Strings are split on `,` (llama.cpp
+    takes comma-separated path lists) and each element is expanded on its own.
+    `~user/` and a `~` inside an element stay unchanged.
+    """
+    if isinstance(value, dict):
+        return {k: expand_home(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [expand_home(v) for v in value]
+    if isinstance(value, str) and "~/" in value:
+        home = str(Path.home())
+        return ",".join(home + part[1:] if part.startswith("~/") else part
+                        for part in value.split(","))
+    return value
+
+
 def _require_table(path: Path, key: str, value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ConfigError(

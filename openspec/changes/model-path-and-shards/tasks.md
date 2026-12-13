@@ -5,7 +5,7 @@ Each group is one commit. Every task ends with `python -m pytest -q` and
 
 ## 1. Home-folder expansion (`core/config.py`)
 
-- [ ] 1.1 Add `expand_home(value)` to `core/config.py` (design D3). It recurses into dicts and lists, splits strings on `,`, and replaces a leading `~/` in each element with `Path.home()`. Verify with tests in `tests/llamactl/test_config.py`, using a monkeypatched home: model path, comma-separated shards, list elements, `override_tensor = "per_layer_token_embd=CPU"` unchanged, and `~user/` and a `~` in mid-element unchanged. Then run `python -m pytest -q` and `pyright`.
+- [x] 1.1 Add `expand_home(value)` to `core/config.py` (design D3). It recurses into dicts and lists, splits strings on `,`, and replaces a leading `~/` in each element with `Path.home()`. Verify with tests in `tests/llamactl/test_config.py`, using a monkeypatched home: model path, comma-separated shards, list elements, `override_tensor = "per_layer_token_embd=CPU"` unchanged, and `~user/` and a `~` in mid-element unchanged. Then run `python -m pytest -q` and `pyright`.
 
 ## 2. Top-level keys become flags (`core/config.py`, `core/mapper.py`, callers)
 
