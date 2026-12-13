@@ -23,6 +23,7 @@ from llamactl.cli_common import (
     CliError,
     ModelContext,
     add_budget_args,
+    add_cold_arg,
     add_model_args,
     build_tools,
     live_budget,
@@ -30,6 +31,7 @@ from llamactl.cli_common import (
     load_model_context,
     local_model,
     model_files,
+    page_files,
     make_projector,
 )
 from llamactl.core import bench as bn
@@ -39,7 +41,7 @@ from llamactl.core import serverbench as sb
 from llamactl.core import sweep as sw
 from llamactl.core.config_edit import load_doc, save_doc, set_value, value_to_literal
 from llamactl.core.project import ProjectionError, max_ctx, min_n_cpu_moe
-from llamactl.plan_cli import projection_margin
+from llamactl.plan_cli import HostCheck, projection_margin, shard_bytes
 from llamactl.sweep_cli import HEADER, format_row
 
 
@@ -60,6 +62,10 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
                    help="confirm each arm after filling PCT%% of the context (slow, safest)")
     p.add_argument("--extra", type=float, metavar="GIB",
                    help="projection margin override (see `plan`)")
+    p.add_argument("--allow-streaming", action="store_true",
+                   help="accept a `streaming` arm (weights read from storage per request) "
+                        "as the winner; default: only `ok` wins and streaming stops the search")
+    add_cold_arg(p)
     p.add_argument("--no-bench", action="store_true", help="skip the speed step")
     p.add_argument("--depths", type=int, nargs="+", metavar="N", help="bench depths")
     p.add_argument("--write", action="store_true",
@@ -160,6 +166,8 @@ def run(args: argparse.Namespace) -> int:
     print(f"{ctx.model.id} · {facts.name} · {'MoE' if facts.is_moe else 'dense'} · "
           f"{ctx.backend}/{mode}")
     print(budget.describe())
+    print(budget.describe_host())
+    host = HostCheck(base, shard_bytes(ctx), budget.host_gib)
     if build_label:
         print(f"using registered build {build_label}")
     if n_slots > 1:
@@ -179,6 +187,7 @@ def run(args: argparse.Namespace) -> int:
             n0 = r[0]
             print(f"\n1. plan: ctx {target} → n_cpu_moe {n0} projected "
                   f"({r[1].gpu_self_gib + extra:.2f} GiB with margin)")
+            _host_note(host, r[1], {**base, "n_cpu_moe": n0})
         else:
             fits_at = max_ctx(proj, base, usable_mib, ctx_cap=facts.ctx_train or target)
             if fits_at is None:
@@ -190,6 +199,7 @@ def run(args: argparse.Namespace) -> int:
                       f"largest is {fits}{' per slot' if n_slots > 1 else ''}")
             print(f"\n1. plan: largest projected context {fits}"
                   f"{' per slot' if n_slots > 1 else ''} → start at {c0}")
+            _host_note(host, fits_at[1], base)
     except ProjectionError as exc:
         raise CliError(f"llama-fit-params failed: {exc}") from exc
 
@@ -203,7 +213,9 @@ def run(args: argparse.Namespace) -> int:
     opts = sw.SweepOptions(budget_gib=budget.gib, min_free_gib=budget.reserve_gib,
                            load_timeout_s=args.load_timeout, fill_pct=args.fill,
                            host_budget_gib=budget.host_gib,
-                           stream_gib=ctx.global_cfg.stream_gb)
+                           stream_gib=ctx.global_cfg.stream_gb,
+                           allow_streaming=args.allow_streaming, cold=args.cold,
+                           page_files=page_files(ctx, facts.path))
     if args.fill:
         opts.fill_text = load_filler(args.repo_root).text
     measured: list[sw.ArmResult] = []
@@ -220,10 +232,13 @@ def run(args: argparse.Namespace) -> int:
     print(f"\n2. confirm with real launches{' (fill ' + str(args.fill) + '%)' if args.fill else ''}:")
     print(HEADER)
     try:
+        stop = fd.host_stop(args.allow_streaming)
         if facts.is_moe:
-            res = fd.search_moe(n0, facts.block_count, verify, ctx=target * n_slots)
+            res = fd.search_moe(n0, facts.block_count, verify, ctx=target * n_slots,
+                                stop=stop, allow_streaming=args.allow_streaming)
         else:
-            res = fd.search_dense(c0, verify, slots=n_slots)
+            res = fd.search_dense(c0, verify, slots=n_slots, stop=stop,
+                                  allow_streaming=args.allow_streaming)
     except sw.SweepError as exc:
         raise CliError(str(exc)) from exc
 
@@ -232,7 +247,16 @@ def run(args: argparse.Namespace) -> int:
                                "layout": args.layout if args.slots is not None else None,
                                "budget_gib": budget.gib, "reserve_gib": budget.reserve_gib,
                                "margin_gib": extra, "fill_pct": args.fill, "settings": base,
-                               "arms": sw.arm_dicts(measured), "winner": None, "bench": []}
+                               "allow_streaming": args.allow_streaming,
+                               "page_cache": opts.page_cache,
+                               "arms": sw.arm_dicts(measured), "winner": None, "bench": [],
+                               "stopped": ({"label": res.stopped.label,
+                                            "verdict": res.stopped.verdict}
+                                           if res.stopped is not None else None)}
+    if res.winner is None and res.stopped is not None:
+        print("\n" + host_stop_message(res.stopped, base))
+        _save(args, ctx, payload, budget, model_files(ctx, facts.path))
+        return 1
     if res.winner is None:
         print("\nno setting measured ok; try a smaller --ctx, a lower --reserve, or "
               "`llamactl sweep` by hand")
@@ -249,7 +273,8 @@ def run(args: argparse.Namespace) -> int:
     engine = bn.select_engine(wset, shards=bool(ctx.model.shards))
     payload["bench_engine"] = engine
     if not args.no_bench and engine == "server":
-        _server_speed(args, env, wset, ctx.global_cfg.port, payload, ctx.global_cfg.stream_gb)
+        _server_speed(args, env, wset, ctx.global_cfg.port, payload, ctx.global_cfg.stream_gb,
+                      opts.page_files)
     elif not args.no_bench and exe and mode == "native":
         depths = args.depths or default_depths(wset, 512, 128, facts.ctx_train)
         argv = bn.bench_argv(wset, depths=depths, n_prompt=512, n_gen=128, reps=2,
@@ -273,6 +298,12 @@ def run(args: argparse.Namespace) -> int:
           f"after load, tg {win.gen_tps or 0:.1f} t/s"
           + (f", {win.fill_tg_tps or 0:.1f} t/s at {win.fill_tokens} tokens"
              if win.fill_tokens else ""))
+    if win.verdict == "streaming":
+        h = win.host
+        reads = h.max_request_read_bytes() if h is not None else None
+        print(f"  it streams: one measured request read "
+              f"{(reads or 0) / 1e9:.1f} GB from storage (above stream_gb "
+              f"{ctx.global_cfg.stream_gb:g} GiB); accepted with --allow-streaming")
     if not args.fill:
         print("  (confirmed after load only; add --fill 80 to confirm with a nearly full context)")
     if n_slots > 1:
@@ -293,11 +324,13 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _server_speed(args: argparse.Namespace, env: sw.SweepEnv, wset: dict[str, Any], port: int,
-                  payload: dict[str, Any], stream_gib: float = 3.0) -> None:
+                  payload: dict[str, Any], stream_gib: float = 3.0,
+                  files: tuple[Path, ...] = ()) -> None:
     """Step 3 for speculative-decoding winners: the bench server engine (greedy,
     one rep), so the speed includes MTP and its acceptance."""
     opts = sb.ServerBenchOptions(depths=args.depths, load_timeout_s=args.load_timeout,
-                                 stream_gib=stream_gib)
+                                 stream_gib=stream_gib, cold=bool(getattr(args, "cold", False)),
+                                 page_files=files)
     print(f"\n3. speed (llama-server; {server_header(opts.samplers, opts.effective_reps)}):")
     try:
         book = load_filler(args.repo_root)
@@ -326,3 +359,30 @@ def _save(args: argparse.Namespace, ctx: ModelContext, payload: dict[str, Any], 
                                   budget.gpu, global_cfg=ctx.global_cfg,
                                   meminfo=budget.meminfo, host_gib=budget.host_gib))
     print(f"saved {path.relative_to(args.repo_root)}")
+
+
+def _host_note(host: HostCheck, p: Any, settings: dict[str, Any]) -> None:
+    """The candidate's projected host memory; a note only, the measured arm decides."""
+    res, streamed = host.split(p, settings)
+    over = " → ram-over (projected)" if host.ram_over(p, settings) else ""
+    print(f"   host RAM projected: {res:.2f} GiB resident, {streamed:.2f} GiB streamed{over}")
+
+
+def host_stop_message(r: sw.ArmResult, settings: dict[str, Any]) -> str:
+    """Why find stopped stepping: the target does not fit host RAM."""
+    h = r.host
+    if r.verdict == "ram-over":
+        detail = (f"{h.resident_gib:.1f} GiB resident" if h is not None and h.resident_gib
+                  is not None else "resident memory above the host budget")
+        msg = (f"stopped at {r.label}: ram-over ({detail}); the target does not fit host RAM, "
+               "and more n_cpu_moe only moves more weights to the CPU")
+    else:
+        reads = h.max_request_read_bytes() if h is not None else None
+        msg = (f"stopped at {r.label}: streaming (a measured request read "
+               f"{(reads or 0) / 1e9:.1f} GB from storage); the target does not fit host RAM "
+               "without reading weights from storage; --allow-streaming accepts it")
+    mode = settings.get("load_mode")
+    if mode not in (None, "auto", "mmap"):
+        msg += (f'\n  load_mode = "{mode}" pins the CPU-side weights in RAM; try '
+                'load_mode = "mmap" (they are then streamed, not resident)')
+    return msg

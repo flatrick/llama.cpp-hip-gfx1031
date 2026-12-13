@@ -90,7 +90,8 @@ class Server:
 
 
 def _setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, budget_gib: float,
-           extra: dict[str, Any] | None = None, toml: str = MODEL_TOML) -> tuple[Path, Server]:
+           extra: dict[str, Any] | None = None, toml: str = MODEL_TOML,
+           server: Server | None = None, host_gib: float | None = None) -> tuple[Path, Server]:
     cfg_path = tmp_path / "m.toml"
     cfg_path.write_text(toml)
     model = load_model(cfg_path)
@@ -98,12 +99,12 @@ def _setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, budget_gib: float,
     gguf.write_bytes(b"GGUF")
     facts = ModelFacts(gguf, "x", "M", 41, 262144, 256, 8, 0, 4, 1)
     settings = {**model.settings, **model.backends["rocm"], **(extra or {})}
-    server = Server()
+    server = server or Server()
     monkeypatch.setattr(find_cli, "load_model_context",
                         lambda a, r: ModelContext(tmp_path, GlobalConfig(), model, "rocm", settings))
     monkeypatch.setattr(find_cli, "local_model", lambda c: facts)
     monkeypatch.setattr(find_cli, "live_budget", lambda a, g: Budget(
-        budget_gib, GpuMem(1.0, 12.0, 0.1), 1.5, fixed=False))
+        budget_gib, GpuMem(1.0, 12.0, 0.1), 1.5, fixed=False, host_gib=host_gib))
     monkeypatch.setattr(find_cli, "make_projector",
                         lambda c, f, binary=None: Projector("/x", gguf, backend="vulkan",
                                                                runner=_fit_runner))
@@ -122,7 +123,8 @@ def _args(tmp_path: Path, **kw: Any) -> argparse.Namespace:
     base = dict(model="m", backend=None, preset=None, set=[], reserve=None, budget=None,
                 ctx=None, cache=None, fill=None, extra=None, no_bench=False, depths=None,
                 write=False, mode="native", image=None, binary=None, build=None, load_timeout=30.0,
-                no_save=False, repo_root=tmp_path, slots=None, layout="split")
+                no_save=False, repo_root=tmp_path, slots=None, layout="split",
+                ram_budget=None, allow_streaming=False, cold=False)
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -286,3 +288,65 @@ def test_find_write_with_an_untuned_fixed_key_still_loads(monkeypatch, tmp_path)
     assert find_cli.run(_args(tmp_path, write=True, no_bench=True)) == 0
     model = load_model(cfg_path)
     assert model.fixed["jinja"] is True and model.settings["n_cpu_moe"] == 31
+
+
+
+# ── host RAM ──────────────────────────────────────────────────────────────────
+
+from llamactl.core import hostmem as hm  # noqa: E402
+from tests.llamactl.test_sweep import HGIB, HostReader  # noqa: E402
+
+
+class HostServer(Server):
+    """Scoped launches: resident memory and per-request reads from a fake cgroup."""
+
+    def __init__(self, resident_gib: float, speed_reads: int = 0) -> None:
+        super().__init__()
+        self.reader = HostReader(resident=int(resident_gib * HGIB))
+        self.speed_reads = speed_reads
+
+    def env(self) -> sw.SweepEnv:
+        e = super().env()
+        e.host = lambda info: hm.HostMonitor(self.reader, start_thread=False)
+        return e
+
+    def http(self, url: str, payload: Any, timeout: float) -> Any:
+        if url.endswith("/chat/completions"):
+            self.reader.add(self.speed_reads)
+        return super().http(url, payload, timeout)
+
+
+def test_find_pinned_weights_do_not_fit(monkeypatch, tmp_path, capsys) -> None:
+    """Scenario: Pinned weights do not fit."""
+    server = HostServer(resident_gib=19.0)
+    _setup(monkeypatch, tmp_path, 9.5, extra={"load_mode": "none"}, server=server,
+           host_gib=12.0)
+    assert find_cli.run(_args(tmp_path)) == 1
+    out = capsys.readouterr().out
+    assert len(server.launched) == 1                    # no further arm
+    assert "ram-over" in out and "does not fit host RAM" in out
+    assert 'load_mode = "mmap"' in out
+    [saved] = (tmp_path / "results" / "m").glob("*-find.json")
+    doc = json.loads(saved.read_text())
+    assert doc["stopped"]["verdict"] == "ram-over" and doc["winner"] is None
+
+
+def test_find_streaming_stops_without_the_flag(monkeypatch, tmp_path, capsys) -> None:
+    server = HostServer(resident_gib=1.6, speed_reads=7 * HGIB)
+    _setup(monkeypatch, tmp_path, 8.7, server=server, host_gib=20.0)
+    assert find_cli.run(_args(tmp_path, no_bench=True)) == 1
+    out = capsys.readouterr().out
+    assert "stopped at 31: streaming" in out and "--allow-streaming" in out
+    assert 'load_mode = "mmap"' not in out             # load_mode unset is mmap already
+
+
+def test_find_streaming_allowed(monkeypatch, tmp_path, capsys) -> None:
+    """Scenario: Streaming allowed (n=30 is over VRAM; n=31, the only fit, streams)."""
+    server = HostServer(resident_gib=1.6, speed_reads=7 * HGIB)
+    _setup(monkeypatch, tmp_path, 8.7, server=server, host_gib=20.0)
+    assert find_cli.run(_args(tmp_path, no_bench=True, allow_streaming=True)) == 0
+    out = capsys.readouterr().out
+    assert "n_cpu_moe = 31" in out and "it streams" in out
+    [saved] = (tmp_path / "results" / "m").glob("*-find.json")
+    doc = json.loads(saved.read_text())
+    assert doc["winner"]["n_cpu_moe"] == 31 and doc["allow_streaming"] is True

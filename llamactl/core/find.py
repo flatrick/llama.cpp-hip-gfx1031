@@ -11,6 +11,11 @@ launches until it has the best setting that measured `ok`:
 - Dense: start at the largest projected context (or the requested one). If it
   isn't ok, step down.
 
+Host verdicts end a search: each MoE up-step moves expert layers to the CPU
+(more resident memory with `load_mode = "none"`, more streamed pages with
+mmap), so after a `ram-over` or `streaming` arm no further step helps. The
+search returns what it tried; the caller reports why.
+
 Search functions take a `verify(settings) -> ArmResult` callable so they can be
 tested without a GPU.
 """
@@ -23,22 +28,36 @@ from typing import Any
 from llamactl.core.sweep import ArmResult
 
 Verify = Callable[[str, dict[str, Any]], ArmResult]  # (label, overrides) -> measured arm
+Check = Callable[[ArmResult], bool]
 
 
-def good(r: ArmResult) -> bool:
-    """Only `ok` counts: tight / over / spill? / clamped / fail are all not safe."""
-    return r.verdict == "ok"
+def good(r: ArmResult, allow_streaming: bool = False) -> bool:
+    """Only `ok` counts (and `streaming` with allow_streaming): tight / over /
+    spill? / clamped / ram-over / fail are all not safe."""
+    return r.verdict == "ok" or (allow_streaming and r.verdict == "streaming")
+
+
+def host_stop(allow_streaming: bool = False) -> Check:
+    """Stop on `ram-over`, and on `streaming` unless it is allowed (then it wins)."""
+    return lambda r: r.verdict == "ram-over" or (r.verdict == "streaming" and not allow_streaming)
+
+
+def _never(r: ArmResult) -> bool:
+    return False
 
 
 @dataclass
 class SearchResult:
     winner: ArmResult | None
     tried: list[ArmResult] = field(default_factory=list)
+    stopped: ArmResult | None = None   # the arm whose verdict ended the search early
 
 
 def search_moe(n0: int, max_n: int, verify: Verify, *, ctx: int,
-               down_steps: int = 2, up_steps: int = 3) -> SearchResult:
-    """Smallest n_cpu_moe that measures ok, starting from the projection `n0`."""
+               down_steps: int = 2, up_steps: int = 3, stop: Check = _never,
+               allow_streaming: bool = False) -> SearchResult:
+    """Smallest n_cpu_moe that measures ok, starting from the projection `n0`.
+    An arm that is not good and makes `stop(r)` true ends the search."""
     tried: list[ArmResult] = []
 
     def at(n: int) -> ArmResult:
@@ -47,32 +66,38 @@ def search_moe(n0: int, max_n: int, verify: Verify, *, ctx: int,
         return r
 
     first = at(n0)
-    if good(first):
+    if good(first, allow_streaming):
         winner = first
         n = n0
         for _ in range(down_steps):
             if n - 1 < 0:
                 break
             r = at(n - 1)
-            if not good(r):
+            if not good(r, allow_streaming):
                 break
             winner, n = r, n - 1
         return SearchResult(winner, tried)
+    if stop(first):
+        return SearchResult(None, tried, first)
     n = n0
     for _ in range(up_steps):
         if n + 1 > max_n:
             break
         n += 1
         r = at(n)
-        if good(r):
+        if good(r, allow_streaming):
             return SearchResult(r, tried)
+        if stop(r):
+            return SearchResult(None, tried, r)
     return SearchResult(None, tried)
 
 
 def search_dense(c0: int, verify: Verify, *, step: int = 8192, floor: int = 4096,
-                 tries: int = 3, slots: int = 1) -> SearchResult:
+                 tries: int = 3, slots: int = 1, stop: Check = _never,
+                 allow_streaming: bool = False) -> SearchResult:
     """Largest context ≤ c0 that measures ok, stepping down from the projection.
-    With `slots` > 1, c is the context per slot and each launch gets slots × c."""
+    With `slots` > 1, c is the context per slot and each launch gets slots × c.
+    An arm that is not good and makes `stop(r)` true ends the search."""
     tried: list[ArmResult] = []
     c = c0
     for _ in range(tries + 1):
@@ -80,8 +105,10 @@ def search_dense(c0: int, verify: Verify, *, step: int = 8192, floor: int = 4096
             break
         r = verify(str(c), {"ctx_size": c * slots})
         tried.append(r)
-        if good(r):
+        if good(r, allow_streaming):
             return SearchResult(r, tried)
+        if stop(r):
+            return SearchResult(None, tried, r)
         c = (c - step) // 4096 * 4096
     return SearchResult(None, tried)
 

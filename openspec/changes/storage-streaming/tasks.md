@@ -52,9 +52,9 @@ and the user's approval first.
 
 ## 8. Find respects host RAM (`core/find.py`, `find_cli.py`)
 
-- [ ] 8.1 `search_moe` and `search_dense` take a `stop(r)` predicate and return the arms tried so far when it fires. `good(r)` accepts `streaming` only with `allow_streaming` (design D11). Verify in `test_find.py` that a `ram-over` up-step ends the search with no winner. Then run `python -m pytest -q` and `pyright`.
-- [ ] 8.2 `find` accepts `--allow-streaming`, `--cold` and `--ram-budget`, and prints the host reason when it stops. With `load_mode = "none"`, it suggests `load_mode = "mmap"`. Verify the scenarios "Pinned weights do not fit" and "Streaming allowed" in `test_find_cli.py`. Then run `python -m pytest -q` and `pyright`.
-- [ ] 8.3 Update the `find` line in `AGENTS.md`. Verify by reading it back.
+- [x] 8.1 `search_moe` and `search_dense` take a `stop(r)` predicate and return the arms tried so far when it fires. `good(r)` accepts `streaming` only with `allow_streaming` (design D11). Verify in `test_find.py` that a `ram-over` up-step ends the search with no winner. Then run `python -m pytest -q` and `pyright`.
+- [x] 8.2 `find` accepts `--allow-streaming`, `--cold` and `--ram-budget`, and prints the host reason when it stops. With `load_mode = "none"`, it suggests `load_mode = "mmap"`. Verify the scenarios "Pinned weights do not fit" and "Streaming allowed" in `test_find_cli.py`. Then run `python -m pytest -q` and `pyright`.
+- [x] 8.3 Update the `find` line in `AGENTS.md`. Verify by reading it back.
 
 ## 9. Config guidance (docs; model TOMLs need approval)
 
