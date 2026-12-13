@@ -229,12 +229,21 @@ the sweep arm) and `20261213-draft-fit-ub{512,1024}-c{32768,130048}.log`
   count × batch × 4 B (2048 × 4 × 4096 × 4 B = 128 MiB; not tested at another
   batch).
 
-**Proposed fix (pending user decision):** replace the fixed 0.75 GiB MTP
+**Decision (2026-12-13, user-approved):** replace the fixed 0.75 GiB MTP
 margin with the computed draft context above, plus a fixed 0.75 GiB margin
 for request-time growth, and keep "spec_type" in `unprojected()`. At the
 measured settings: 8985 + 1549 + 768 MiB = 11.04 GiB ≥ 10.95 GiB. The
 coefficients are measured on one model; other MTP models keep them as an
 assumption until a load log confirms them.
+
+Implemented as `Projector.project` adding `gpu_draft` (computed from the
+GGUF's MTP layer dimensions; 768 MiB if the GGUF can't be read) for
+`spec_type` draft-mtp without `model_draft`, so every row of `plan` and every
+`proj` in `sweep`/`find` includes it per ctx. `projection_margin` adds the
+0.75 GiB request-growth margin; `model_draft` and other spec types keep the
+fixed 0.75 GiB. Live check: `python -m llamactl plan qwen4-35b-a3b-ple
+--no-save --ctx 130048 --set n_cpu_moe=35` prints 11.02 GiB for the
+configured row (b13111).
 
 ### D9. Page cache: `fadvise` drop and `fincore` read
 

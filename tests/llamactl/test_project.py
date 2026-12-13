@@ -189,3 +189,62 @@ def test_several_shards_comma_joined_and_none_omitted() -> None:
                  runner=_fake_runner(calls)).project({})
     assert calls[0][3:5] == ["--shard", "/e/a,/e/b"]
     assert "--shard" not in calls[1]
+
+
+# ── MTP draft context (design D8) ─────────────────────────────────────────────
+
+from llamactl.core.project import (  # noqa: E402
+    MTP_FALLBACK_MIB, MtpDims, Projector, mtp_dims, mtp_draft_mib,
+)
+
+# qwen4-35b-a3b-ple GGUF metadata (b13111 load log), trimmed to what sizes the draft.
+QWEN4_META = {
+    "general.architecture": "qwen4exp", "qwen4exp.nextn_predict_layers": 1,
+    "qwen4exp.embedding_length": 2048, "qwen4exp.attention.head_count": 16,
+    "qwen4exp.attention.head_count_kv": 2, "qwen4exp.attention.key_length": 256,
+    "qwen4exp.attention.value_length": 256, "qwen4exp.hyper_connection.count": 4,
+    "qwen4exp.attention.compress_ratios": [0, 0, 0, 4] * 10 + [4],
+}
+QWEN4_DIMS = MtpDims(2, 256, 256, 4, 2048, 4)
+PLE = {"ctx_size": 130048, "batch_size": 4096, "ubatch_size": 2048, "n_cpu_moe": 35,
+       "cache_type_k": "q8_0", "cache_type_v": "q8_0", "spec_type": "draft-mtp"}
+
+
+def test_mtp_dims_from_gguf_metadata() -> None:
+    assert mtp_dims(QWEN4_META) == QWEN4_DIMS
+    assert mtp_dims({**QWEN4_META, "qwen4exp.nextn_predict_layers": 0}) is None
+
+
+@pytest.mark.parametrize("ub, ctx, logged", [
+    # draft KV + draft compute + h_nextn from results/qwen4-35b-a3b-ple/20261213-*.log
+    (2048, 130048, 317.5 + 1100.99 + 128.03),
+    (1024, 130048, 317.5 + 551.55 + 128.03),
+    (1024, 32768, 80.0 + 249.22 + 128.03),
+    (512, 32768, 80.0 + 124.88 + 128.03),
+    (512, 130048, 317.5 + 292.74 + 128.03),
+])
+def test_mtp_draft_matches_the_load_logs(ub, ctx, logged) -> None:
+    got = mtp_draft_mib({**PLE, "ubatch_size": ub, "ctx_size": ctx}, QWEN4_DIMS)
+    assert abs(got - logged) <= 20                       # MiB
+
+
+def test_projector_adds_the_draft_only_for_mtp(tmp_path) -> None:
+    runner = lambda cmd, env: "| - ROCm0 (X) | 12272 = 12030 + ( 8985 =  5700 +  1760 +  1524) + 0 |\n"
+    proj = Projector("/x", tmp_path / "m.gguf", runner=runner, mtp=QWEN4_DIMS)
+    p = proj.project(PLE)
+    assert p.gpu_draft == round(mtp_draft_mib(PLE, QWEN4_DIMS)) and p.gpu_self == 8985 + p.gpu_draft
+    assert proj.project({**PLE, "spec_type": None}).gpu_self == 8985
+    assert proj.project({**PLE, "model_draft": "d.gguf"}).gpu_draft == 0   # fixed margin instead
+    stub = tmp_path / "stub.gguf"
+    stub.write_bytes(b"GGUF")                            # unreadable header → old fixed margin
+    assert Projector("/x", stub, runner=runner).project(PLE).gpu_draft == MTP_FALLBACK_MIB
+
+
+def test_engram_config_is_not_under_projected(tmp_path) -> None:
+    """Scenario: Engram config is not under-projected (measured peak 10.95 GiB)."""
+    from llamactl.plan_cli import projection_margin
+    runner = lambda cmd, env: "| - ROCm0 (X) | 12272 = 12030 + ( 8985 =  5700 +  1760 +  1524) + 0 |\n"
+    p = Projector("/x", tmp_path / "m.gguf", runner=runner, mtp=QWEN4_DIMS).project(PLE)
+    margin, notes = projection_margin(PLE, tmp_path / "m.gguf")
+    assert p.gpu_self_gib + margin >= 10.95
+    assert any("growth during requests" in n for n in notes)

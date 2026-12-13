@@ -100,7 +100,8 @@ cold|warm` and, per arm, the bytes of each file cached just before launch
 
 | Setting | Margin |
 |---|---|
-| `spec_type` or `model_draft` | +0.75 GiB (MTP / draft context; short at large contexts, see `spec_type`) |
+| `spec_type = "draft-mtp"` | the MTP draft context, computed per row and shown as `draft` in GPU GiB (see `spec_type`), plus +0.75 GiB for VRAM growth during requests |
+| `model_draft`, or another `spec_type` | +0.75 GiB (draft context) |
 | a projector file next to the model, or `mmproj`, without `no_mmproj` | +1.10 GiB |
 | `moe_cache_mib = N` (N > 0) | +N MiB (`--moe-cache-mib`: a GPU cache for the MoE experts kept on the CPU) |
 
@@ -484,9 +485,21 @@ It costs VRAM in three places, all of which `llama-fit-params` misses:
 
 The server logs the draft-context part as `[spec] estimated memory usage of MTP
 context is … MiB`. Its `server projected` figure in `sweep` includes all three.
-`llamactl plan` adds a fixed printed +0.75 GiB, which is about right at 16k and
-about 0.65 GiB short at 262k. See `docs/plan-fit-finder.md` for the
-measurement.
+`llamactl plan` computes the draft context per row from the GGUF and the
+settings (shown as `draft` in the GPU column):
+
+- draft KV = `ctx_size` × the MTP layer's K+V per token (f16 unless
+  `cache_type_k_draft`/`cache_type_v_draft` say otherwise), plus its
+  compressed cache if the layer has one;
+- draft compute ≈ `ubatch_size` × (0.1439 + 3.035e-6 × `ctx_size`) MiB;
+- `h_nextn` = n_embd × hyper-connections × `batch_size` × 4 B.
+
+On `qwen4-35b-a3b-ple` (b13111, ctx 130048, ubatch 2048) that is 1549 MiB
+against 1546.5 MiB in the load log. The compute coefficients are fitted on
+that model only. On top, `plan` adds +0.75 GiB because VRAM grew another
+0.64–0.68 GiB during an 8.7k-token request (source not identified). Evidence
+and the fit: design D8 of `openspec/changes/storage-streaming/` and
+`results/qwen4-35b-a3b-ple/20261213-draft-fit-*.log`.
 
 ### `no_mmproj` (`--no-mmproj`)
 

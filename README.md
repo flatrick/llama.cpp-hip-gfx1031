@@ -177,9 +177,9 @@ plus host RAM) and bisects against the live budget:
 It ends with a suggested TOML block and the `sweep` command that confirms it.
 
 Memory that `llama-fit-params` cannot see is added as a **printed** margin:
-`+0.75 GiB` for a speculative/MTP draft context (`spec_type`, `model_draft`;
-about 0.65 GiB too low at 262k, see `docs/plan-fit-finder.md`)
-and `+1.10 GiB` for a vision projector when one sits next to the model and
+for `spec_type = "draft-mtp"`, the MTP draft context computed per row (shown
+as `draft`) plus `+0.75 GiB` for VRAM growth during requests; `+0.75 GiB` for
+a separate draft model (`model_draft`); and `+1.10 GiB` for a vision projector when one sits next to the model and
 `no_mmproj` is not set. `--extra GIB` replaces both.
 
 ### `llamactl sweep` — measured fit and speed
@@ -288,7 +288,7 @@ server would be measured instead), and arms run with `--verbosity 4` because
 llama.cpp prints per-device buffer sizes, "offloaded N/M layers" and fit's
 decisions only at trace level. Each row's notes show the weights held in host
 memory (the `ROCm_Host` buffer with `n_cpu_moe`) and the server's own
-projection, which unlike `proj` includes an MTP draft context.
+projection. Both it and `proj` include an MTP draft context (`proj` computes it, see `docs/tuning-guide.md`).
 
 ### `llamactl bench` — speed at context depths
 
