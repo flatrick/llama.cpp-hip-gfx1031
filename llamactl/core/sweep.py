@@ -56,7 +56,9 @@ from llamactl.core.hostmem import (
     HostMonitor,
     RequestReads,
     ScopeSpec,
+    cached_bytes,
     cgroup_of,
+    drop_page_cache,
     request_reads,
     scope_unavailable,
     scope_unit,
@@ -188,7 +190,9 @@ def _no_host(info: ServerInfo) -> HostMonitor:
 
 @dataclass
 class SweepEnv:
-    launch: Callable[[dict[str, Any]], ServerInfo]
+    # launch(settings) or launch(settings, ram_cap_gib=GIB): the cap runs the
+    # server under MemoryMax (no swap) in its scope
+    launch: Callable[..., ServerInfo]
     stop: Callable[[ServerInfo], None]
     alive: Callable[[ServerInfo], bool]
     health: Callable[[int], ServerState]
@@ -201,6 +205,9 @@ class SweepEnv:
     # Host memory of a launched server; raises HostAbsent(reason) when it cannot
     # be measured (container, no scope, no memory controller).
     host: Callable[[ServerInfo], HostMonitor] = _no_host
+    # Page cache of the model files: drop (--cold) and read (fincore) before launch
+    drop_cache: Callable[[Sequence[Path]], None] = drop_page_cache
+    cached: Callable[[Sequence[Path]], dict[str, int | None]] = cached_bytes
 
 
 def make_env(
@@ -220,7 +227,10 @@ def make_env(
             raise SweepError("no container runtime (podman/docker) found")
         resolved_image = resolve_image(model, backend, image)
 
-        def launch(settings: dict[str, Any]) -> ServerInfo:
+        def launch(settings: dict[str, Any], ram_cap_gib: float | None = None) -> ServerInfo:
+            if ram_cap_gib is not None:
+                raise SweepError("--ram-cap needs a native launch (containers run in the "
+                                 "runtime's cgroup)")
             return launch_container(runtime, global_cfg, model, settings, backend, "sweep",
                                     resolved_image)
 
@@ -248,8 +258,11 @@ def make_env(
         no_scope = scope_unavailable()
         launches = itertools.count(1)
 
-        def launch(settings: dict[str, Any]) -> ServerInfo:
-            scope = None if no_scope else ScopeSpec(scope_unit(model.id, next(launches)))
+        def launch(settings: dict[str, Any], ram_cap_gib: float | None = None) -> ServerInfo:
+            if ram_cap_gib is not None and no_scope:
+                raise SweepError(f"--ram-cap needs a memory-controlled scope: {no_scope}")
+            scope = (None if no_scope
+                     else ScopeSpec(scope_unit(model.id, next(launches)), ram_cap_gib))
             return launch_native(global_cfg, model, settings, backend, "sweep", exe, state_dir,
                                  scope=scope)
 
@@ -298,6 +311,19 @@ class Arm:
     label: str
     overrides: dict[str, Any] = field(default_factory=dict)
     drop: tuple[str, ...] = ()
+    ram_cap_gib: float | None = None    # MemoryMax of the server's scope (no swap)
+
+
+def cap_label(cap_gib: float) -> str:
+    return f"cap{cap_gib:g}G"
+
+
+def with_caps(arms: Sequence[Arm], caps: Sequence[float] | None) -> list[Arm]:
+    """Each arm once per RAM cap, labelled `<label> cap<N>G`; no caps: unchanged."""
+    if not caps:
+        return list(arms)
+    return [Arm(f"{a.label} {cap_label(c)}", dict(a.overrides), a.drop, c)
+            for a in arms for c in caps]
 
 
 @dataclass
@@ -474,6 +500,9 @@ class ArmResult:
     # Host memory from the server's cgroup, or why it is absent
     host: HostEvidence | None = None
     host_absent: str | None = None
+    # Bytes of each model file in the page cache just before launch (after a
+    # --cold drop); None per file when fincore cannot tell
+    page_cache_before: dict[str, int | None] = field(default_factory=dict)
 
     @property
     def clamped(self) -> bool:
@@ -521,6 +550,14 @@ class SweepOptions:
     host_budget_gib: float | None = None
     stream_gib: float = 3.0
     allow_streaming: bool = False       # find: a `streaming` arm may win
+    # Model file, shards, model_draft: dropped from the page cache before every
+    # launch with `cold`; their cached bytes are recorded before every launch.
+    page_files: tuple[Path, ...] = ()
+    cold: bool = False
+
+    @property
+    def page_cache(self) -> str:
+        return "cold" if self.cold else "warm"
 
 
 def _measure_speed(env: SweepEnv, port: int, opts: SweepOptions, result: ArmResult,
@@ -769,9 +806,19 @@ def run_arm(
     result = ArmResult(label=arm.label, settings=settings, ok=False,
                        requested_ctx=req if isinstance(req, int) and req > 0 else None,
                        estimate_gib=estimate(settings))
+    if opts.page_files:
+        if opts.cold:
+            try:
+                env.drop_cache(opts.page_files)
+            except OSError as exc:
+                result.error = f"page-cache drop failed: {exc}"
+                result.verdict = "fail"
+                return result
+        result.page_cache_before = env.cached(opts.page_files)
     t0 = env.clock()
     try:
-        info = env.launch(settings)
+        info = (env.launch(settings) if arm.ram_cap_gib is None
+                else env.launch(settings, ram_cap_gib=arm.ram_cap_gib))
     except Exception as exc:  # launch command itself failed
         result.error = f"launch failed: {exc}"
         result.verdict = "fail"
@@ -823,7 +870,18 @@ def run_arm(
     finally:
         if monitor is not None and result.host is not None:
             _finish_host(monitor, result.host)
+            if result.host.oom_kill > 0:
+                _killed_by_cap(result, arm.ram_cap_gib)
         env.stop(info)
+
+
+def _killed_by_cap(result: ArmResult, cap_gib: float | None) -> None:
+    """An OOM kill in the scope fails the arm whatever else happened."""
+    cap = f"the {cap_gib:g} GiB RAM cap" if cap_gib is not None else "its memory limit"
+    msg = f"killed by {cap} (oom_kill {result.host.oom_kill if result.host else '?'})"
+    result.ok = False
+    result.error = msg + (f"\n{result.error}" if result.error else "")
+    result.verdict = "fail"
 
 
 def _finish_host(monitor: HostMonitor, host: HostEvidence) -> None:

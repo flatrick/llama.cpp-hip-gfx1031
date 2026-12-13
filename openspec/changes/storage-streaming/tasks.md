@@ -40,9 +40,9 @@ and the user's approval first.
 
 ## 6. RAM cap axis and cold page cache (`sweep_cli.py`, `core/sweep.py`, `core/hostmem.py`)
 
-- [ ] 6.1 `Arm` gains `ram_cap_gib`, and `SweepEnv.launch` takes it (design D6). `sweep ctx|moe|fit` accept `--ram-cap GIB...`, build arms × caps labelled ` cap<N>G`, and fail before any launch when the memory controller is missing. An arm with `oom_kill` > 0 in `memory.events` is `fail` with the cap in its error. Verify the scenarios "Two caps", "Killed by the cap" and "Cap without a memory controller" in `test_sweep.py`. Then run `python -m pytest -q` and `pyright`.
-- [ ] 6.2 Add the page-cache drop (`posix_fadvise` `POSIX_FADV_DONTNEED`) and the `fincore --bytes --noheadings --output RES` read to `core/hostmem.py`, with `null` when `fincore` is missing (design D9). `sweep --cold` drops the model file, shards and `model_draft` before every launch; every sweep result records `page_cache` and the cached bytes per file. Verify the scenarios "Cold launch" and "Warm by default" in `test_sweep.py` with fake drop and fincore runners. Then run `python -m pytest -q` and `pyright`.
-- [ ] 6.3 Update the `sweep` line in `AGENTS.md` (`--ram-cap`, `--cold`) and the sweep section of `docs/tuning-guide.md`. Verify by reading both back.
+- [x] 6.1 `Arm` gains `ram_cap_gib`, and `SweepEnv.launch` takes it (design D6). `sweep ctx|moe|fit` accept `--ram-cap GIB...`, build arms × caps labelled ` cap<N>G`, and fail before any launch when the memory controller is missing. An arm with `oom_kill` > 0 in `memory.events` is `fail` with the cap in its error. Verify the scenarios "Two caps", "Killed by the cap" and "Cap without a memory controller" in `test_sweep.py`. Then run `python -m pytest -q` and `pyright`.
+- [x] 6.2 Add the page-cache drop (`posix_fadvise` `POSIX_FADV_DONTNEED`) and the `fincore --bytes --noheadings --output RES` read to `core/hostmem.py`, with `null` when `fincore` is missing (design D9). `sweep --cold` drops the model file, shards and `model_draft` before every launch; every sweep result records `page_cache` and the cached bytes per file. Verify the scenarios "Cold launch" and "Warm by default" in `test_sweep.py` with fake drop and fincore runners. Then run `python -m pytest -q` and `pyright`.
+- [x] 6.3 Update the `sweep` line in `AGENTS.md` (`--ram-cap`, `--cold`) and the sweep section of `docs/tuning-guide.md`. Verify by reading both back.
 
 ## 7. Host evidence in bench (`core/serverbench.py`, `bench_cli.py`)
 

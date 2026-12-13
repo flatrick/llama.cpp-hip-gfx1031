@@ -1123,8 +1123,187 @@ def test_sweep_result_carries_host_evidence(monkeypatch, tmp_path, capsys) -> No
                 "refault_file_pages"):
         assert host[key] is not None, key
     assert host["speed"]["read_bytes"] == 400_000_000
+    assert doc["page_cache"] == "warm"
 
 
 def test_format_row_shows_host_reason_when_absent() -> None:
     r = sw.ArmResult("35", {}, ok=True, verdict="ok", host_absent="container")
     assert "host: container" in format_row(r)
+
+
+
+# ── RAM cap axis ──────────────────────────────────────────────────────────────
+
+class CapEnv(HostEnv):
+    def launch(self, settings: dict[str, Any], ram_cap_gib: float | None = None) -> ServerInfo:
+        self.caps = getattr(self, "caps", []) + [ram_cap_gib]
+        return super().launch(settings)
+
+
+def _run_sweep_cli(monkeypatch, tmp_path, fake: FakeEnv, *argv: str) -> int:
+    from llamactl.cli_common import Budget, ModelContext
+    from llamactl.core.config import GlobalConfig, ModelConfig
+    from llamactl.core.machine import GpuMem
+    model = ModelConfig("m", "M", {"hf": "o/r:Q"}, {"ctx_size": 8192}, {}, {}, {},
+                        tmp_path / "m.toml")
+    ctx = ModelContext(tmp_path, GlobalConfig(), model, "rocm", {"ctx_size": 8192})
+    monkeypatch.setattr(sweep_cli, "load_model_context", lambda a, r: ctx)
+    monkeypatch.setattr(sweep_cli, "local_model", lambda c: (_ for _ in ()).throw(CliError("x")))
+    monkeypatch.setattr(sweep_cli, "live_budget", lambda a, g: Budget(
+        10.0, GpuMem(1.0, 12.0, 0.1), 1.5, False, host_gib=21.0))
+    monkeypatch.setattr(sweep_cli.sw, "make_env", lambda **kw: fake.env())
+    args = _moe_args(*argv, "--no-save")
+    args.repo_root = tmp_path
+    return sweep_cli.run(args)
+
+
+def test_two_caps(monkeypatch, tmp_path, capsys) -> None:
+    """Scenario: Two caps."""
+    monkeypatch.setattr(sweep_cli.sw, "scope_unavailable", lambda: None)
+    fake = CapEnv(lambda s: {"vram": 6.0, "granted": 8192})
+    assert _run_sweep_cli(monkeypatch, tmp_path, fake, "--values", "35",
+                          "--ram-cap", "16", "8") == 0
+    out = capsys.readouterr().out
+    assert "35 cap16G" in out and "35 cap8G" in out and "compare the rows per cap" in out
+    assert fake.caps == [16.0, 8.0]
+
+
+def test_cap_reaches_the_scope_memory_max(monkeypatch, tmp_path) -> None:
+    from llamactl.core.config import GlobalConfig, ModelConfig
+    monkeypatch.setattr(sw, "scope_unavailable", lambda: None)
+    scopes: list[Any] = []
+
+    def launch_native(*a: Any, scope: Any = None, **k: Any) -> ServerInfo:
+        scopes.append(scope)
+        return ServerInfo("m", "rocm", "sweep", "native", "0.0.0.0", 8080, "", pid=7, scope=scope)
+    monkeypatch.setattr(sw, "launch_native", launch_native)
+    model = ModelConfig("m", "M", {"hf": "o/r:Q"}, {}, {}, {}, {}, tmp_path / "m.toml")
+    env = sw.make_env(global_cfg=GlobalConfig(), model=model, backend="rocm", mode="native",
+                      state_dir=tmp_path, binary="/x/llama-server")
+    for arm in sw.with_caps([sw.Arm("35", {"n_cpu_moe": 35})], [16, 8]):
+        env.launch({}, ram_cap_gib=arm.ram_cap_gib)
+    assert [s.memory_max_gib for s in scopes] == [16, 8]
+    assert f"MemoryMax={16 * HGIB}" in scopes[0].command()
+
+
+def test_killed_by_the_cap() -> None:
+    """Scenario: Killed by the cap."""
+    reader = HostReader()
+    reader.events = {"oom_kill": 1}
+    fake = CapEnv(lambda s: {"vram": 6.0, "granted": 8192, "dies": True}, reader=reader)
+    [r] = sw.run_arms(fake.env(), {"ctx_size": 8192, "load_mode": "none"},
+                      sw.with_caps([sw.Arm("35")], [8]), 8080, _opts())
+    assert r.label == "35 cap8G" and r.verdict == "fail" and not r.ok
+    assert r.error is not None and r.error.startswith("killed by the 8 GiB RAM cap")
+    assert fake.stopped == 1
+
+
+def test_cap_without_a_memory_controller(monkeypatch, tmp_path) -> None:
+    """Scenario: Cap without a memory controller."""
+    monkeypatch.setattr(sweep_cli.sw, "scope_unavailable",
+                        lambda: "memory controller not delegated to the user manager (x)")
+    fake = CapEnv(lambda s: {"vram": 6.0, "granted": 8192})
+    with pytest.raises(CliError, match="memory controller"):
+        _run_sweep_cli(monkeypatch, tmp_path, fake, "--values", "35", "--ram-cap", "8")
+    assert fake.launched == []
+
+
+def test_make_env_refuses_a_cap_without_scope(monkeypatch, tmp_path) -> None:
+    from llamactl.core.config import GlobalConfig, ModelConfig
+    monkeypatch.setattr(sw, "scope_unavailable", lambda: "systemd-run not found")
+    model = ModelConfig("m", "M", {"hf": "o/r:Q"}, {}, {}, {}, {}, tmp_path / "m.toml")
+    env = sw.make_env(global_cfg=GlobalConfig(), model=model, backend="rocm", mode="native",
+                      state_dir=tmp_path, binary="/x/llama-server")
+    with pytest.raises(sw.SweepError, match="systemd-run not found"):
+        env.launch({}, ram_cap_gib=8)
+
+
+
+# ── page cache ────────────────────────────────────────────────────────────────
+
+class PageEnv(HostEnv):
+    """Records drops and launches in order; fincore reports 1 GB per file, 0 after a drop."""
+
+    def __init__(self, behave: Any) -> None:
+        super().__init__(behave)
+        self.events: list[str] = []
+        self.dropped: set[str] = set()
+
+    def env(self) -> sw.SweepEnv:
+        e = super().env()
+        e.drop_cache = self.drop
+        e.cached = lambda paths: {str(p): 0 if str(p) in self.dropped else 10 ** 9
+                                  for p in paths}
+        return e
+
+    def drop(self, paths: Any) -> None:
+        self.events.append("drop")
+        self.dropped |= {str(p) for p in paths}
+
+    def launch(self, settings: dict[str, Any]) -> ServerInfo:
+        self.events.append("launch")
+        return super().launch(settings)
+
+
+def _page_sweep(monkeypatch, tmp_path, *argv: str) -> tuple[PageEnv, dict[str, Any]]:
+    files = (tmp_path / "m.gguf", tmp_path / "engram.gguf_file")
+    monkeypatch.setattr(sweep_cli, "page_files", lambda ctx, main=None: files)
+    real_evidence = sweep_cli.results_store.evidence
+    monkeypatch.setattr(sweep_cli.results_store, "evidence",
+                        lambda gpu=None, **kw: real_evidence(gpu, env_fn=lambda: {}, **kw))
+    fake = PageEnv(lambda s: {"vram": 6.0, "granted": 8192})
+    from llamactl.cli_common import Budget, ModelContext
+    from llamactl.core.config import GlobalConfig, ModelConfig
+    from llamactl.core.machine import GpuMem
+    model = ModelConfig("m", "M", {"hf": "o/r:Q"}, {"ctx_size": 8192}, {}, {}, {},
+                        tmp_path / "m.toml")
+    ctx = ModelContext(tmp_path, GlobalConfig(), model, "rocm", {"ctx_size": 8192})
+    monkeypatch.setattr(sweep_cli, "load_model_context", lambda a, r: ctx)
+    monkeypatch.setattr(sweep_cli, "local_model", lambda c: (_ for _ in ()).throw(CliError("x")))
+    monkeypatch.setattr(sweep_cli, "live_budget", lambda a, g: Budget(
+        10.0, GpuMem(1.0, 12.0, 0.1), 1.5, False, host_gib=21.0))
+    monkeypatch.setattr(sweep_cli.sw, "make_env", lambda **kw: fake.env())
+    args = _moe_args("--values", "35", *argv)
+    args.repo_root = tmp_path
+    assert sweep_cli.run(args) == 0
+    [saved] = (tmp_path / "results" / "m").glob("*-sweep-moe.json")
+    return fake, json.loads(saved.read_text())
+
+
+def test_cold_launch(monkeypatch, tmp_path) -> None:
+    """Scenario: Cold launch."""
+    fake, doc = _page_sweep(monkeypatch, tmp_path, "--cold")
+    assert fake.events == ["drop", "launch"]
+    assert doc["page_cache"] == "cold"
+    assert doc["arms"][0]["page_cache_before"] == {str(tmp_path / "m.gguf"): 0,
+                                                   str(tmp_path / "engram.gguf_file"): 0}
+
+
+def test_warm_by_default(monkeypatch, tmp_path) -> None:
+    """Scenario: Warm by default."""
+    fake, doc = _page_sweep(monkeypatch, tmp_path)
+    assert fake.events == ["launch"] and doc["page_cache"] == "warm"
+    assert set(doc["arms"][0]["page_cache_before"].values()) == {10 ** 9}
+
+
+def test_cached_bytes_parses_fincore_and_tolerates_failures() -> None:
+    import subprocess
+    outs = {"/a": (0, "4001792\n"), "/b": (1, "")}
+
+    def runner(cmd: list[str]) -> Any:
+        code, out = outs[cmd[-1]]
+        return subprocess.CompletedProcess(cmd, code, stdout=out, stderr="")
+    assert hm.cached_bytes([Path("/a"), Path("/b")], runner) == {"/a": 4001792, "/b": None}
+    assert hm.cached_bytes([Path("/a")], lambda cmd: None) == {"/a": None}  # no fincore
+
+
+def test_page_files_lists_model_shards_and_draft(tmp_path) -> None:
+    from llamactl.cli_common import ModelContext, page_files
+    from llamactl.core.config import GlobalConfig, ModelConfig
+    main, shard, draft = (tmp_path / n for n in ("m.gguf", "e.gguf_file", "d.gguf"))
+    for f in (main, shard, draft):
+        f.write_bytes(b"x")
+    model = ModelConfig("m", "M", {"model": str(main), "shard": str(shard)}, {}, {}, {}, {},
+                        tmp_path / "m.toml")
+    ctx = ModelContext(tmp_path, GlobalConfig(), model, "rocm", {"model_draft": str(draft)})
+    assert page_files(ctx) == (main, shard, draft)

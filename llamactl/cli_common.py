@@ -201,6 +201,22 @@ def model_files(ctx: ModelContext, main: Path | None = None) -> list[dict[str, A
     return out
 
 
+def page_files(ctx: ModelContext, main: Path | None = None) -> tuple[Path, ...]:
+    """The files --cold drops from the page cache and every result records the
+    cached bytes of: the main GGUF, each shard and `model_draft` (when they exist)."""
+    files = [f["path"] for f in model_files(ctx, main) if f["path"]]
+    draft = ctx.settings.get("model_draft")
+    if isinstance(draft, str) and draft:
+        files.append(str(Path(draft).expanduser()))
+    return tuple(Path(f) for f in files if Path(f).is_file())
+
+
+def add_cold_arg(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--cold", action="store_true",
+                   help="drop the model file, shards and model_draft from the page cache "
+                        "before every launch (default: warm, whatever is cached)")
+
+
 def make_projector(ctx: ModelContext, facts: ModelFacts, binary: str | None = None) -> Projector:
     exe = binary or shutil.which("llama-fit-params")
     if not exe:
