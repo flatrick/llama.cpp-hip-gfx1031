@@ -126,25 +126,59 @@ def live_budget(args: argparse.Namespace, global_cfg: GlobalConfig) -> Budget:
     return Budget(budget_gib(gpu, reserve), gpu, reserve, fixed=False)
 
 
-def local_model(ctx: ModelContext) -> ModelFacts:
-    path = resolve_gguf_path(ctx.model.hf, ctx.global_cfg)
+def model_gguf(ctx: ModelContext) -> Path:
+    """The main GGUF: the config's `model` path as given, else `hf` resolved in
+    the local caches (no network)."""
+    if ctx.model.model_path is not None:
+        return ctx.model.model_path
+    hf = ctx.model.hf
+    if hf is None:
+        raise CliError(f"{ctx.model.path}: sets neither 'model' nor 'hf'")
+    path = resolve_gguf_path(hf, ctx.global_cfg)
     if path is None:
         raise CliError(
-            f"{ctx.model.hf} is not downloaded (looked in {ctx.global_cfg.llama_cache} and "
+            f"{hf} is not downloaded (looked in {ctx.global_cfg.llama_cache} and "
             f"{ctx.global_cfg.hf_cache}); start it once with run.py or "
-            f"`llama-server -hf {ctx.model.hf}` to fetch it"
+            f"`llama-server -hf {hf}` to fetch it"
         )
+    return path
+
+
+def local_model(ctx: ModelContext) -> ModelFacts:
+    path = model_gguf(ctx)
     try:
         return model_facts(path)
     except (OSError, ValueError) as exc:
         raise CliError(f"cannot read {path}: {exc}") from exc
 
 
+def model_files(ctx: ModelContext, main: Path | None = None) -> list[dict[str, Any]]:
+    """Evidence of the weights measured: path and byte size of the main GGUF and
+    of each shard (e.g. an engram). `main` is the file `local_model` already found;
+    without it the main file is looked up again. An `hf` model that is not in the
+    caches is recorded with path and bytes None rather than failing the save."""
+    if main is None:
+        try:
+            main = model_gguf(ctx)
+        except CliError:
+            main = None
+    out: list[dict[str, Any]] = []
+    for p in [main, *ctx.model.shards]:
+        size: int | None = None
+        if p is not None:
+            try:
+                size = p.stat().st_size
+            except OSError:
+                pass
+        out.append({"path": str(p) if p is not None else None, "bytes": size})
+    return out
+
+
 def make_projector(ctx: ModelContext, facts: ModelFacts, binary: str | None = None) -> Projector:
     exe = binary or shutil.which("llama-fit-params")
     if not exe:
         raise CliError("llama-fit-params not found in PATH (it ships with llama.cpp)")
-    return Projector(exe, facts.path, backend=ctx.backend)
+    return Projector(exe, facts.path, shards=ctx.model.shards, backend=ctx.backend)
 
 
 # ── registered builds (A/B) ───────────────────────────────────────────────────

@@ -244,3 +244,45 @@ def test_write_preset_equal_backend_value_is_no_conflict(tmp_path) -> None:
                                   {"parallel": 4, "cache_type_k": "q8_0"})
     assert lines == ["[presets.agents-4] parallel = 4", '[presets.agents-4] cache_type_k = "q8_0"']
     assert "# keep this comment" in p.read_text()
+
+
+def test_find_engram_winner_is_timed_through_the_server(monkeypatch, tmp_path) -> None:
+    (tmp_path / "a.gguf").write_bytes(b"GGUF")
+    (tmp_path / "ple.gguf_file").write_bytes(b"GGUF")
+    toml = MODEL_TOML.replace('hf = "o/r:Q"',
+                              f'model = "{tmp_path}/a.gguf"\nshard = "{tmp_path}/ple.gguf_file"')
+    assert toml != MODEL_TOML
+    _setup(monkeypatch, tmp_path, 8.7, toml=toml)
+    called: list[str] = []
+    monkeypatch.setattr(find_cli.bn, "run_bench", lambda *a, **k: called.append("llama-bench"))
+    find_cli.run(_args(tmp_path, depths=[0]))
+    doc = json.loads(next((tmp_path / "results" / "m").glob("*-find.json")).read_text())
+    assert doc["bench_engine"] == "server" and called == []
+    assert doc["model_files"] == [{"path": str(tmp_path / "m.gguf"), "bytes": 4},
+                                  {"path": str(tmp_path / "ple.gguf_file"), "bytes": 4}]
+
+
+# A tuned key fixed at the top level: refuse before any launch, write nothing.
+@pytest.mark.parametrize("fixed_line, kw, named", [
+    ("n_cpu_moe = 30", {}, "n_cpu_moe"),
+    ("ctx_size = 65536", {}, "ctx_size"),
+    ("cache_type_v = \"q8_0\"", {"cache": "q8_0"}, "cache_type_v"),
+    ("parallel = 4", {"slots": 4, "ctx": 16384}, "parallel"),
+])
+def test_find_refuses_to_tune_a_fixed_top_level_key(monkeypatch, tmp_path, fixed_line, kw,
+                                                    named) -> None:
+    key = fixed_line.split(" ")[0]
+    body = "\n".join(line for line in MODEL_TOML.splitlines() if not line.startswith(key + " "))
+    toml = body.replace('hf = "o/r:Q"', f'hf = "o/r:Q"\n{fixed_line}') + "\n"
+    cfg_path, server = _setup(monkeypatch, tmp_path, 8.7, toml=toml)
+    with pytest.raises(find_cli.CliError, match=f"{named}.*top level.*find cannot tune it"):
+        find_cli.run(_args(tmp_path, write=True, **kw))
+    assert server.launched == [] and cfg_path.read_text() == toml
+
+
+def test_find_write_with_an_untuned_fixed_key_still_loads(monkeypatch, tmp_path) -> None:
+    toml = MODEL_TOML.replace('hf = "o/r:Q"', 'hf = "o/r:Q"\njinja = true')
+    cfg_path, _ = _setup(monkeypatch, tmp_path, 8.7, toml=toml)
+    assert find_cli.run(_args(tmp_path, write=True, no_bench=True)) == 0
+    model = load_model(cfg_path)
+    assert model.fixed["jinja"] is True and model.settings["n_cpu_moe"] == 31

@@ -6,7 +6,8 @@
    measures `ok` (optionally after `--fill`).
 3. bench: speed of the winner at context depths, with the engine its settings
    call for (`bench --engine auto`): llama-server when it uses speculative
-   decoding (MTP acceptance included), else llama-bench.
+   decoding (MTP acceptance included) or the model has a shard (engram), else
+   llama-bench.
 4. report the winning keys; `--write` stores them in the model's TOML.
 """
 from __future__ import annotations
@@ -27,6 +28,7 @@ from llamactl.cli_common import (
     load_filler,
     load_model_context,
     local_model,
+    model_files,
     make_projector,
 )
 from llamactl.core import bench as bn
@@ -69,6 +71,27 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
     p.add_argument("--load-timeout", type=float, default=900.0, metavar="S")
     p.add_argument("--no-save", action="store_true", help="don't write results/")
     p.set_defaults(repo_root=repo_root, func=run)
+
+
+def tuned_keys(is_moe: bool, cache: bool, slots: bool) -> tuple[str, ...]:
+    """The keys `find` varies and `--write` stores."""
+    keys: tuple[str, ...] = ("ctx_size", "n_cpu_moe") if is_moe else ("ctx_size",)
+    if cache:
+        keys += ("cache_type_k", "cache_type_v")
+    if slots:
+        keys += ("parallel", "kv_unified", "no_kv_unified")
+    return keys
+
+
+def check_not_fixed(fixed: dict[str, Any], keys: tuple[str, ...], path: Path) -> None:
+    """Top-level keys are fixed for the model id: `find` must not tune them, and
+    `--write` would put a second copy in [settings], which fails to load."""
+    clash = [k for k in keys if k in fixed]
+    if clash:
+        names = ", ".join(clash)
+        raise CliError(f"{path}: {names} {'is' if len(clash) == 1 else 'are'} set at the top "
+                       "level, which fixes it for this model id, so find cannot tune it; "
+                       f"move {names} into [settings] to let find search it")
 
 
 def write_settings(path: Path, backends: dict[str, dict[str, Any]], backend: str,
@@ -126,6 +149,8 @@ def run(args: argparse.Namespace) -> int:
         if not args.ctx:
             raise CliError("--slots needs --ctx (the context per slot)")
         base.update({"parallel": args.slots, **sw.layout_keys(args.layout)})
+    keys = tuned_keys(facts.is_moe, bool(args.cache), args.slots is not None)
+    check_not_fixed(ctx.model.fixed, keys, ctx.model.path)
     extra, notes = ((args.extra, [f"+{args.extra:.2f} GiB (--extra)"])
                     if args.extra is not None else projection_margin(base, facts.path))
     usable_mib = (budget.gib - extra) * 1024
@@ -194,16 +219,10 @@ def run(args: argparse.Namespace) -> int:
     try:
         if facts.is_moe:
             res = fd.search_moe(n0, facts.block_count, verify, ctx=target * n_slots)
-            keys: tuple[str, ...] = ("ctx_size", "n_cpu_moe")
         else:
             res = fd.search_dense(c0, verify, slots=n_slots)
-            keys = ("ctx_size",)
     except sw.SweepError as exc:
         raise CliError(str(exc)) from exc
-    if args.cache:
-        keys += ("cache_type_k", "cache_type_v")
-    if args.slots is not None:
-        keys += ("parallel", "kv_unified", "no_kv_unified")
 
     payload: dict[str, Any] = {"backend": ctx.backend, "mode": mode, "build": build_label,
                                "target_ctx": target, "slots": n_slots,
@@ -214,7 +233,7 @@ def run(args: argparse.Namespace) -> int:
     if res.winner is None:
         print("\nno setting measured ok; try a smaller --ctx, a lower --reserve, or "
               "`llamactl sweep` by hand")
-        _save(args, ctx.model.id, payload, budget)
+        _save(args, ctx.model.id, payload, budget, model_files(ctx, facts.path))
         return 1
     win = res.winner
     winner = fd.winner_settings(win, keys)
@@ -224,7 +243,7 @@ def run(args: argparse.Namespace) -> int:
     rows: list[bn.BenchRow] = []
     exe = bench_bin
     wset = {**base, **winner}
-    engine = bn.select_engine(wset)
+    engine = bn.select_engine(wset, shards=bool(ctx.model.shards))
     payload["bench_engine"] = engine
     if not args.no_bench and engine == "server":
         _server_speed(args, env, wset, ctx.global_cfg.port, payload)
@@ -266,7 +285,7 @@ def run(args: argparse.Namespace) -> int:
             print(f"  wrote {line}")
     else:
         print("  add --write to store this in the model config")
-    _save(args, ctx.model.id, payload, budget)
+    _save(args, ctx.model.id, payload, budget, model_files(ctx, facts.path))
     return 0
 
 
@@ -293,9 +312,11 @@ def _server_speed(args: argparse.Namespace, env: sw.SweepEnv, wset: dict[str, An
     payload["bench_server"] = {k: v for k, v in sp.items() if k not in ("rows", "engine")}
 
 
-def _save(args: argparse.Namespace, model_id: str, payload: dict[str, Any], budget: Any) -> None:
+def _save(args: argparse.Namespace, model_id: str, payload: dict[str, Any], budget: Any,
+          files: list[dict[str, Any]]) -> None:
     if args.no_save:
         return
     path = results_store.save(args.repo_root / "results", model_id, "find", payload,
+                              model_files=files,
                               evidence_fn=lambda: results_store.evidence(budget.gpu))
     print(f"saved {path.relative_to(args.repo_root)}")

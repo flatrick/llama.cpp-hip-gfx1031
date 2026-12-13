@@ -24,6 +24,7 @@ from llamactl.cli_common import (
     live_budget,
     load_model_context,
     local_model,
+    model_files,
     make_projector,
 )
 from llamactl.core import results
@@ -146,6 +147,7 @@ def run(args: argparse.Namespace) -> int:
         print(f"wrote {args.json}")
     if not args.no_save:
         path = results.save(args.repo_root / "results", ctx.model.id, "plan", plan,
+                            model_files=model_files(ctx, facts.path),
                             evidence_fn=lambda: results.evidence(budget.gpu))
         print(f"saved {path.relative_to(args.repo_root)}")
     return 0

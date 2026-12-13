@@ -124,3 +124,22 @@ def test_projector_memoises_identical_settings() -> None:
     proj.project({"ctx_size": 4096, "temp": 0.1})
     proj.project({"ctx_size": 4096, "temp": 0.9})  # temp is not a memory key
     assert len(calls) == 1 and proj.calls == 1
+
+
+def test_engram_reaches_the_projection() -> None:
+    calls: list[list[str]] = []
+    proj = pj.Projector("/bin/llama-fit-params", Path("/m/a.gguf"),
+                        shards=[Path("/e/ple.gguf_file")], backend="vulkan",
+                        runner=_fake_runner(calls))
+    proj.project({"ctx_size": 4096})
+    assert calls[0][1:5] == ["-m", "/m/a.gguf", "--shard", "/e/ple.gguf_file"]
+
+
+def test_several_shards_comma_joined_and_none_omitted() -> None:
+    calls: list[list[str]] = []
+    pj.Projector("/x", Path("/m/a.gguf"), shards=[Path("/e/a"), Path("/e/b")],
+                 backend="vulkan", runner=_fake_runner(calls)).project({})
+    pj.Projector("/x", Path("/m/a.gguf"), backend="vulkan",
+                 runner=_fake_runner(calls)).project({})
+    assert calls[0][3:5] == ["--shard", "/e/a,/e/b"]
+    assert "--shard" not in calls[1]

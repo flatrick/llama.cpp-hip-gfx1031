@@ -9,7 +9,8 @@ Two engines:
   VRAM/GTT per depth (see core/serverbench.py).
 
 `--engine auto` picks `server` when the settings use speculative decoding
-(`spec_type`, `model_draft`), else `llama-bench`. Measures speed only; fit is
+(`spec_type`, `model_draft`) or the config has a `shard` (an engram; llama-bench
+has no `--shard` flag), else `llama-bench`. Measures speed only; fit is
 `plan` / `sweep`.
 """
 from __future__ import annotations
@@ -30,6 +31,7 @@ from llamactl.cli_common import (
     load_filler,
     load_model_context,
     local_model,
+    model_files,
 )
 from llamactl.core import bench as bn
 from llamactl.core import results
@@ -49,7 +51,8 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
     add_model_args(p)
     p.add_argument("--engine", choices=bn.ENGINES, default="auto",
                    help="auto (default): server when the settings use speculative decoding "
-                        "(spec_type, model_draft), else llama-bench")
+                        "(spec_type, model_draft) or the config sets shard (llama-bench has "
+                        "no --shard), else llama-bench")
     p.add_argument("--depths", type=int, nargs="+", metavar="N",
                    help="tokens already in context per test (default: llama-bench 0 and 32768, "
                         "capped below ctx_size; server 0, then 16384 doubling up to 80%% of "
@@ -232,7 +235,7 @@ def _run_server(args: argparse.Namespace, ctx: ModelContext, facts: ModelFacts) 
         path = results.save(args.repo_root / "results", ctx.model.id, "bench", {
             "backend": ctx.backend, "mode": mode, "settings": s,
             **server_payload(res, args.samplers, reps),
-        }, evidence_fn=lambda: results.evidence(gpu))
+        }, model_files=model_files(ctx, facts.path), evidence_fn=lambda: results.evidence(gpu))
         print(f"\nsaved {path.relative_to(args.repo_root)}")
     return 130 if res.interrupted else 0
 
@@ -295,7 +298,7 @@ def _run_llama_bench(args: argparse.Namespace, ctx: ModelContext, facts: ModelFa
         path = results.save(args.repo_root / "results", ctx.model.id, "bench", {
             "engine": "llama-bench", "backend": ctx.backend, "settings": s, "argv": argv,
             "rows": rows, "not_benched": bn.not_benched(s),
-        }, evidence_fn=lambda: results.evidence(gpu))
+        }, model_files=model_files(ctx, facts.path), evidence_fn=lambda: results.evidence(gpu))
         print(f"\nsaved {path.relative_to(args.repo_root)}")
     return 0
 
@@ -311,8 +314,12 @@ def check_draft(settings: dict[str, Any], drafts: list[int]) -> None:
 
 def run(args: argparse.Namespace) -> int:
     ctx = load_model_context(args, args.repo_root)
+    shards = bool(ctx.model.shards)
+    if shards and args.engine == "llama-bench":
+        raise CliError("llama-bench has no --shard flag, so it cannot load this model's "
+                       "engram; use --engine server (or auto)")
     facts = local_model(ctx)
-    engine = bn.select_engine(ctx.settings, args.engine)
+    engine = bn.select_engine(ctx.settings, args.engine, shards=shards)
     if args.draft:
         check_draft(ctx.settings, args.draft)
         if engine != "server":

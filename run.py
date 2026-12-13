@@ -42,7 +42,7 @@ from llamactl.core.config import (
     resolve_settings,
 )
 from llamactl.core.config_edit import parse_value
-from llamactl.core.lifecycle import native_rocm_env, resolve_image
+from llamactl.core.lifecycle import model_mounts, native_rocm_env, resolve_image
 from llamactl.core.mapper import server_argv_groups
 from llamactl.core.runtime import dri_passthrough_flags, find_runtime
 from llamactl.core.script import render_script
@@ -163,14 +163,15 @@ def container_groups(runtime: str, model: ModelConfig, settings: dict[str, Any],
         [runtime, "run", "--rm"], *devices,
         ["-v", f"{g.hf_cache}:/root/.cache/huggingface"],
         ["-v", f"{g.llama_cache}:/root/.cache/llama.cpp"],
+        *model_mounts(model),
         ["-p", f"{port}:{port}"],
-        [image], *server_argv_groups(model.hf, settings, host, port),
+        [image], *server_argv_groups(model.fixed, settings, host, port),
     ]
 
 
 def native_groups(binary: str, model: ModelConfig, settings: dict[str, Any],
                   host: str, port: int) -> list[list[str]]:
-    return [[binary], *server_argv_groups(model.hf, settings, host, port)]
+    return [[binary], *server_argv_groups(model.fixed, settings, host, port)]
 
 
 def flatten(groups: list[list[str]]) -> list[str]:

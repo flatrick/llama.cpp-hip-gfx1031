@@ -33,12 +33,56 @@ class GlobalConfig:
 class ModelConfig:
     id: str
     name: str
-    hf: str
+    # Top-level scalar keys except `name`: llama-server flags that fix the model's
+    # identity (`model` or `hf`, `shard`, ...). They come first in the argv and
+    # no settings layer may override them.
+    fixed: dict[str, Any]
     settings: dict[str, Any]
     backends: dict[str, dict[str, Any]]
     presets: dict[str, dict[str, Any]]
     images: dict[str, str]
     path: Path
+
+    @property
+    def model_path(self) -> Path | None:
+        """The local GGUF (`model`), or None for an `hf` config."""
+        value = self.fixed.get("model")
+        return Path(value) if isinstance(value, str) else None
+
+    @property
+    def hf(self) -> str | None:
+        """The `org/repo:QUANT` spec (`hf`), or None for a local-path config."""
+        value = self.fixed.get("hf")
+        return value if isinstance(value, str) else None
+
+    @property
+    def shards(self) -> list[Path]:
+        """Extra GGUF shards (`shard`, e.g. an engram): a comma-separated string or a list."""
+        return _shard_paths(self.fixed.get("shard"))
+
+
+def _shard_paths(value: Any) -> list[Path]:
+    items = value if isinstance(value, list) else [value] if value is not None else []
+    return [Path(p) for item in items for p in str(item).split(",") if p]
+
+
+def expand_home(value: Any) -> Any:
+    """Replace a leading `~/` with the home folder, recursively.
+
+    llama-server gets its argv without a shell, and llama.cpp does not expand `~`
+    for `-m` or `--shard`, so llamactl does it. Strings are split on `,` (llama.cpp
+    takes comma-separated path lists) and each element is expanded on its own.
+    `~user/` and a `~` inside an element stay unchanged.
+    """
+    if isinstance(value, dict):
+        return {k: expand_home(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [expand_home(v) for v in value]
+    if isinstance(value, str) and "~/" in value:
+        home = str(Path.home())
+        return ",".join(home + part[1:] if part.startswith("~/") else part
+                        for part in value.split(","))
+    return value
 
 
 def _require_table(path: Path, key: str, value: Any) -> dict[str, Any]:
@@ -82,11 +126,67 @@ def load_model(path: Path) -> ModelConfig:
     return _build_model_config(data, path)
 
 
+# llama-server model sources llamactl cannot find a local file for.
+UNSUPPORTED_SOURCES: tuple[str, ...] = ("hf_repo", "hf_file", "model_url", "docker_repo")
+# Keys that fix the model's identity; only allowed at the top level.
+TOP_LEVEL_ONLY: tuple[str, ...] = ("model", "hf", "shard")
+
+
+def _check_model_source(path: Path, fixed: dict[str, Any]) -> None:
+    has_model, has_hf = "model" in fixed, "hf" in fixed
+    if not has_model and not has_hf:
+        raise ConfigError(f"{path}: needs one of 'model' (local GGUF path) or 'hf' "
+                          "(org/repo:QUANT)")
+    if has_model and has_hf:
+        raise ConfigError(f"{path}: set only one of 'model' and 'hf', not both")
+    for key in ("model", "hf"):
+        if key in fixed:
+            _require_str(path, key, fixed[key])
+    if "shard" in fixed and not has_model:
+        raise ConfigError(f"{path}: 'shard' needs 'model' (a local path), not 'hf'")
+    bad = [k for k in UNSUPPORTED_SOURCES if k in fixed]
+    if bad:
+        raise ConfigError(f"{path}: unsupported model source {', '.join(map(repr, bad))}; "
+                          "use 'model' (local path) or 'hf'")
+
+
+def _check_sections(path: Path, fixed: dict[str, Any],
+                    sections: dict[str, dict[str, Any]]) -> None:
+    """Top-level keys are fixed per model id: no settings layer may set them again,
+    and the identity keys belong at the top level only."""
+    for section, table in sections.items():
+        for key in table:
+            if key in fixed:
+                raise ConfigError(f"{path}: '{key}' is set at the top level and again in "
+                                  f"[{section}]; top-level keys are fixed for the model id")
+            if key in UNSUPPORTED_SOURCES:
+                raise ConfigError(f"{path}: unsupported model source '{key}' in [{section}]; "
+                                  "set 'model' (local path) or 'hf' at the top level")
+            if key in TOP_LEVEL_ONLY:
+                raise ConfigError(f"{path}: '{key}' in [{section}] belongs at the top level "
+                                  "(one model config per set of weights)")
+
+
+def _check_local_files(path: Path, fixed: dict[str, Any]) -> None:
+    shard = fixed.get("shard")
+    if shard is not None and not (isinstance(shard, str) or (
+            isinstance(shard, list) and all(isinstance(s, str) for s in shard))):
+        raise ConfigError(f"{path}: 'shard' must be a string or a list of strings")
+    files = [("model", Path(fixed["model"]))] if "model" in fixed else []
+    files += [("shard", p) for p in _shard_paths(shard)]
+    for key, p in files:
+        if not p.is_absolute():
+            raise ConfigError(f"{path}: '{key}' must be an absolute path (or start with ~/), "
+                              f"got {p}")
+        if not p.is_file():
+            raise ConfigError(f"{path}: '{key}' file not found: {p}")
+
+
 def _build_model_config(data: dict[str, Any], path: Path) -> ModelConfig:
-    if "hf" not in data:
-        raise ConfigError(f"{path}: missing required key 'hf'")
-    hf = _require_str(path, "hf", data["hf"])
+    data = expand_home(data)
     name = _require_str(path, "name", data.get("name", path.stem))
+    fixed = {k: v for k, v in data.items() if k != "name" and not isinstance(v, dict)}
+    _check_model_source(path, fixed)
     settings = dict(_require_table(path, "settings", data.get("settings", {})))
     backends = {
         k: dict(_require_table(path, f"backends.{k}", v))
@@ -101,10 +201,16 @@ def _build_model_config(data: dict[str, Any], path: Path) -> ModelConfig:
         ).items()
     }
     images = dict(_require_table(path, "images", data.get("images", {})))
+    _check_sections(path, fixed, {
+        "settings": settings,
+        **{f"backends.{k}": v for k, v in backends.items()},
+        **{f"presets.{k}": v for k, v in presets.items()},
+    })
+    _check_local_files(path, fixed)
     return ModelConfig(
         id=path.stem,
         name=name,
-        hf=hf,
+        fixed=fixed,
         settings=settings,
         backends=backends,
         presets=presets,

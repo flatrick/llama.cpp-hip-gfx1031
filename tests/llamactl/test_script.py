@@ -9,7 +9,7 @@ from llamactl.core.script import render_script
 
 def test_script_one_flag_per_line_with_env_and_passthrough() -> None:
     groups = [["/usr/bin/llama-server"],
-              *server_argv_groups("org/m:Q8_0", {"ctx_size": 130048, "jinja": True,
+              *server_argv_groups({"hf": "org/m:Q8_0"}, {"ctx_size": 130048, "jinja": True,
                                                  "reasoning_budget": -1}, "0.0.0.0", 8080)]
     text = render_script(groups, {"HSA_OVERRIDE_GFX_VERSION": "10.3.0"}, ["model: m", ""])
     assert text == (

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -113,12 +113,16 @@ def _default_runner(cmd: list[str], env_extra: dict[str, str]) -> str:
 
 
 class Projector:
-    """Memoised llama-fit-params calls for one model file."""
+    """Memoised llama-fit-params calls for one model: its main file plus any
+    extra shards (e.g. an engram), which are identity, not a memory setting."""
 
-    def __init__(self, binary: str, gguf: Path, *, backend: str = "rocm",
-                 runner: Runner = _default_runner) -> None:
+    def __init__(self, binary: str, gguf: Path, *, shards: Sequence[Path] = (),
+                 backend: str = "rocm", runner: Runner = _default_runner) -> None:
         self.binary = binary
         self.gguf = gguf
+        self.model_args = ["-m", str(gguf)]
+        if shards:
+            self.model_args += ["--shard", ",".join(str(p) for p in shards)]
         self.runner = runner
         self.env = native_rocm_env(binary) if backend == "rocm" else {}
         self.calls = 0
@@ -128,7 +132,7 @@ class Projector:
         args = projection_argv(settings)
         key = tuple(args)
         if key not in self._cache:
-            cmd = [self.binary, "-m", str(self.gguf), *args, "-fit", "off", "-lv", "4"]
+            cmd = [self.binary, *self.model_args, *args, "-fit", "off", "-lv", "4"]
             self.calls += 1
             self._cache[key] = parse_breakdown(self.runner(cmd, self.env))
         return self._cache[key]

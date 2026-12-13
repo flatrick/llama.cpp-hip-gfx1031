@@ -108,15 +108,17 @@ def not_benched(settings: dict[str, Any]) -> list[str]:
 ENGINES = ("auto", "server", "llama-bench")
 
 
-def select_engine(settings: dict[str, Any], requested: str = "auto") -> str:
+def select_engine(settings: dict[str, Any], requested: str = "auto", *,
+                  shards: bool = False) -> str:
     """`server` when the settings use speculative decoding (`spec_type` other
-    than none, or `model_draft`), which llama-bench can't run; else `llama-bench`.
-    An explicit `server` / `llama-bench` wins."""
+    than none, or `model_draft`) or the model has extra shards (an engram), which
+    llama-bench can't run (it has no `--shard` flag); else `llama-bench`.
+    An explicit `server` / `llama-bench` wins (callers refuse llama-bench with shards)."""
     if requested not in ENGINES:
         raise ValueError(f"engine must be one of {ENGINES}")
     if requested != "auto":
         return requested
-    return "server" if not_benched(settings) else "llama-bench"
+    return "server" if shards or not_benched(settings) else "llama-bench"
 
 
 class BenchError(RuntimeError):
