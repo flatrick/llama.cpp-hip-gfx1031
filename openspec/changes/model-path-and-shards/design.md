@@ -1,0 +1,176 @@
+# Design
+
+## Context
+
+See `proposal.md` for the motivation and `specs/llamactl/spec.md` for the
+requirements.
+
+**Current state:**
+- **Model identity.** `ModelConfig.hf: str` is the only model identity.
+- **Launch argv.** `core/mapper.server_argv_groups(hf, settings, host, port)`
+  prepends `-hf` to the argv. Its callers are `run.py` (native and container
+  groups, `--script`) and `core/lifecycle.py`.
+- **Local file.** `cli_common.local_model` calls `resolve_gguf_path(model.hf)`.
+  `plan`, `sweep`, `find` and `bench` use the result for `model_facts` and the
+  `Projector`.
+- **Projection.** `Projector.project` builds `[fit-params, -m, gguf,
+  *projection_argv(settings), -fit off -lv 4]`. `projection_argv` keeps only
+  `MEMORY_KEYS`.
+- **Bench engine.** `--engine auto` reads only the resolved settings, through
+  `bench.unbenched` / `NOT_BENCHED`.
+- **Container mounts.** Two places build the container command and mount only
+  the two caches: `lifecycle.launch_container` and `run.py container_groups`.
+- **TOML writes.** `config_edit` (`find --write`) edits the TOML text with
+  tomlkit and never sees the parsed `ModelConfig`.
+
+**Validated against:**
+- **Source read:** `llama.cpp-src` submodule `7f6ead10d` (2026-12-06):
+  - `common/arg.cpp:3052` (`--ple`, `--shard`)
+  - `src/llama-model-loader.cpp` (skipping the per-layer embedding split)
+  - `tools/server/server-tools.cpp:136` (`expand_home`, used only for tool
+    paths)
+- **Native binary:** b13111 (`218c576c89`). Its `llama-server --help` lists
+  `--ple, --shard FNAME,...`.
+- **Assumption, not checked:** b13111 also has the loader's split-skip logic,
+  because it is newer than the submodule (~b13019). No engram model has been
+  launched yet.
+
+## Goals / Non-Goals
+
+**Goals:**
+- One place decides the model's identity: the fixed top-level keys. Every
+  consumer reads them from `ModelConfig`: argv, the local file lookup,
+  projection, bench engine choice, container mounts and results.
+- All config errors appear at load time, through the existing `ConfigError`
+  and `load_all` error entries.
+
+**Non-Goals:**
+- `config_edit.new_model_doc` keeps creating `hf` configs only. Nothing in
+  `llamactl` calls it; only its test does.
+- `model_facts` keeps reading only the main file. Engram tensors live outside
+  VRAM (`override_tensor = "per_layer_token_embd=CPU"`), and the facts it
+  reports (layers, experts, MTP) come from the main file.
+- No check of split siblings or the engram's contents. llama.cpp does that
+  (see the spec).
+- The stale-snapshot pick in `resolve_gguf_path` (see the proposal, Out of
+  scope).
+
+## Decisions
+
+### D1. `ModelConfig.fixed` replaces `ModelConfig.hf`
+
+`ModelConfig` gains `fixed: dict[str, Any]`, the top-level scalar keys except
+`name`, with `~/` expanded. It also gains read-only helpers:
+- `model_path: Path | None`
+- `hf: str | None`
+- `shards: list[Path]`, which splits a comma-separated string or reads a list
+
+`server_argv_groups(fixed, settings, host, port)` becomes
+`argv_groups(fixed) + argv_groups(settings) + host/port`. The existing
+`hf` → `-hf` exception still applies.
+
+- **Alternative: merge the top-level keys into `[settings]` as the lowest
+  merge layer.** Rejected. The fixed-key rule would then need its own tracking.
+  `resolve_settings` output, which results save as `settings`, would also mix
+  identity keys with tuning keys.
+- **Alternative: add separate `model`/`shard` fields beside `hf`.** Rejected.
+  It needs a code change for each new identity flag, which is the opposite of
+  the mapper's no-allowlist convention.
+
+### D2. All validation in `_build_model_config`, after expansion
+
+The order is:
+1. Parse the TOML.
+2. Expand `~/` in every string value, recursively.
+3. Split the scalar top-level keys into `fixed`.
+4. Check the model-source rule.
+5. Check fixed-key collisions across `settings`, backends and presets.
+6. Check that `shard` is set only at the top level.
+7. Check that the paths are absolute and the files exist.
+
+Each check raises `ConfigError` naming the key and the section. This keeps the
+`load_all` isolation (one bad file is one error entry) with no new mechanism.
+
+**Trade-off (accepted by the user):** a config whose files are missing shows as
+an error in every command, including `run.py --list`.
+
+### D3. `~/` expansion is a pure function in `config.py`
+
+`expand_home(value)` works like this:
+- It recurses into dicts and lists.
+- For a string, it splits on `,`.
+- It replaces a leading `~/` in each element with `Path.home()`, then joins the
+  elements again.
+
+`~user/` and a `~` that is not at the start of an element stay unchanged. The
+function applies to the parsed data only. The TOML on disk keeps `~`, because
+`config_edit` works on the tomlkit document.
+
+**Alternative: expand only known path keys.** Rejected. It needs an allowlist,
+and the user chose the generic rule.
+
+### D4. One function for the local files
+
+`cli_common.local_model` returns `model.model_path` when it is set. Otherwise it
+calls `resolve_gguf_path(model.hf)`. A new `model_files(ctx)` returns the main
+file plus `model.shards`, with byte sizes, for results and mounts.
+
+### D5. Projector takes the shard paths
+
+`Projector(binary, gguf, shards=..., ...)` adds `--shard <comma-joined>` after
+`-m <gguf>`. `projection_argv` and `MEMORY_KEYS` stay unchanged: shards are
+identity, not a memory setting. Memoisation is per `Projector` instance, and
+one instance serves one model, so the memo key needs no change.
+
+### D6. The bench engine choice takes the config
+
+The engine choice also checks `model.shards`. `--engine llama-bench` with
+shards raises a `CliError` before launch, naming `--shard`. `NOT_BENCHED`
+stays settings-only, because `shard` is no longer a setting.
+
+### D7. `results.save` requires `model_files`
+
+`save(..., model_files=...)` becomes a required keyword-only argument and is
+written into the document. pyright then flags every call site that is missing
+it: plan, sweep, find, and both bench engines.
+
+**Alternative: an evidence hook that reads the files itself.** Rejected.
+`results` would then depend on config and resolver code.
+
+### D8. One mount helper for both container paths
+
+`lifecycle.model_mounts(model) -> list[list[str]]` returns
+`["-v", f"{d}:{d}:ro"]` for each distinct parent folder of `model_path` and of
+each shard, in sorted order. Both `launch_container` and `run.py
+container_groups` call it after the cache mounts.
+
+## Risks / Trade-offs
+
+- **The PLE skip on the native build is unverified** (b13111; source read only
+  at `7f6ead10d`). → The first real launch of `qwen4-35b-a3b-dld` checks it.
+  If it fails, the loader error names the cause, and llamactl's behaviour
+  stays correct.
+- **A rewritten argv order could change existing launches.** → For `hf`
+  configs, `fixed` is `{hf: ...}` and gives the same `-hf X` first group as
+  today. A unit test pins the argv of an existing config before and after the
+  change.
+- **The comma split in `expand_home` touches every string.** → Only an element
+  that starts with `~/` changes. The spec scenario "Other values untouched"
+  pins this.
+- **The uncommitted `qwen4-35b-a3b-mtp.toml` stops loading** (`shard` in
+  `[settings]` with `hf`). → This is intended. The error message tells the
+  user to move `shard` to the top level and use `model`.
+- **`Path.home()` follows `$HOME`.** Under `sudo` without `-H`, `$HOME` may
+  belong to another user. → Accepted. Running llamactl with sudo is not a
+  supported workflow.
+
+## Migration Plan
+
+1. The six committed configs need no edit: each has only `name` and `hf` at
+   the top level, and none sets `shard` in its committed version.
+2. Edit `qwen4-35b-a3b-dld.toml` by hand: move `shard` from `[settings]` to the
+   top level.
+3. Edit or delete `qwen4-35b-a3b-mtp.toml`'s `shard` line by hand. Both files
+   are the user's uncommitted work.
+4. Rollback: revert the commits. Configs without `model` or `shard` load the
+   same way under the old code.
