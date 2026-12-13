@@ -108,7 +108,31 @@ def _f(v: float | None, fmt: str, dash: str = "-") -> str:
 
 
 HEADER = (f"{'arm':>12}{'slots':>6}{'ctx':>9}{'load s':>8}{'VRAM':>7}{'GTT':>6}{'proj':>7}"
-          f"{'free':>6}{'pp t/s':>8}{'tg t/s':>8}{'draft':>9}  verdict")
+          f"{'free':>6}{'pp t/s':>8}{'tg t/s':>8}{'draft':>9}{'RAM':>6}{'rd GB':>7}  verdict")
+
+
+def _host_cells(r: sw.ArmResult) -> str:
+    """Resident host memory (GiB, cgroup anon + shmem) and the largest storage read
+    of one measured request (GB, 10^9 bytes; load excluded)."""
+    h = r.host
+    if h is None:
+        return f"{'-':>6}{'-':>7}"
+    reads = h.max_request_read_bytes()
+    return f"{_f(h.resident_gib, '.1f'):>6}{_f(None if reads is None else reads / 1e9, '.2f'):>7}"
+
+
+def host_note(r: sw.ArmResult) -> str | None:
+    h = r.host
+    if h is None:
+        return f"host: {r.host_absent}" if r.host_absent else None
+    parts = []
+    if h.load is not None:
+        parts.append(f"load read {h.load.read_bytes / 1e9:.1f} GB")
+    if h.file_gib is not None:
+        parts.append(f"page cache {h.file_gib:.1f} GiB")
+    if h.memory_max is not None:
+        parts.append(f"cap {h.memory_max / 1024 ** 3:.0f} GiB")
+    return "host: " + ", ".join(parts) if parts else None
 
 
 def concurrent_note(c: sw.ConcurrentReport) -> str:
@@ -138,7 +162,7 @@ def format_row(r: sw.ArmResult) -> str:
     cells = (f"{r.label:>12}{r.slots or '-':>6}{_f(ctx, 'd') if ctx else '-':>9}{_f(r.load_s, '.0f'):>8}"
              f"{_f(r.vram_gib, '.2f'):>7}{_f(r.gtt_gib, '.2f'):>6}{_f(r.estimate_gib, '.2f'):>7}"
              f"{_f(r.gpu_free_gib, '.2f'):>6}{_f(r.prompt_tps, '.0f'):>8}"
-             f"{_f(r.gen_tps, '.1f'):>8}{r.draft or '-':>9}  {r.verdict}")
+             f"{_f(r.gen_tps, '.1f'):>8}{r.draft or '-':>9}{_host_cells(r)}  {r.verdict}")
     notes = []
     if r.concurrent is not None:
         notes.append(concurrent_note(r.concurrent))
@@ -156,6 +180,9 @@ def format_row(r: sw.ArmResult) -> str:
             notes.append(f"only {n}/{total} layers on GPU")
     if r.facts.fit_failure and not r.fit_skipped:
         notes.append(f"fit warning: {r.facts.fit_failure}")
+    hn = host_note(r)
+    if hn:
+        notes.append(hn)
     if notes:
         cells += "  (" + "; ".join(notes) + ")"
     if r.fill_tokens is not None or r.fill_error:
@@ -167,7 +194,9 @@ def format_row(r: sw.ArmResult) -> str:
             cells += (f"\n{'':>12} at {r.fill_tokens} tokens: VRAM "
                       f"{_f(r.fill_vram_gib, '.2f')}{grow} GTT {_f(r.fill_gtt_gib, '.2f')} · "
                       f"pp {_f(r.fill_pp_tps, '.0f')} t/s · tg {_f(r.fill_tg_tps, '.1f')} t/s"
-                      + (f" · draft {r.fill_draft}" if r.fill_draft else ""))
+                      + (f" · draft {r.fill_draft}" if r.fill_draft else "")
+                      + (f" · read {r.host.fill.read_bytes / 1e9:.2f} GB"
+                         if r.host is not None and r.host.fill is not None else ""))
             if r.fill_concurrent is not None:
                 cells += f"  ({concurrent_note(r.fill_concurrent)})"
         if r.fill_edit_function:
@@ -292,6 +321,7 @@ def run(args: argparse.Namespace) -> int:
         prompt_tokens=args.prompt_tokens, generate=not args.no_generate,
         load_timeout_s=args.load_timeout, fill_pct=args.fill, fill_timeout_s=args.fill_timeout,
         thinking=args.thinking,
+        host_budget_gib=budget.host_gib, stream_gib=global_cfg.stream_gb,
     )
     if args.fill is not None and not 0 < args.fill <= 98:
         raise CliError("--fill must be between 0 and 98 (percent of the granted context)")
@@ -334,8 +364,11 @@ def run(args: argparse.Namespace) -> int:
         raise CliError(str(exc)) from exc
 
     print(f"{model.id} · {backend}/{mode} · {budget.describe()}")
+    print(budget.describe_host())
     print("VRAM/GTT = this server's own allocation; proj = llama-fit-params projection "
           "(excludes MTP/mmproj); free = whole GPU after load;\n"
+          "RAM = resident host memory of the server's cgroup (anon + shmem, GiB); "
+          "rd GB = most bytes one measured request read from storage (load excluded);\n"
           "slots = as the server reports them; ctx = context per slot (/props);\n"
           "with N > 1 slots, N requests run at once: tg = decode rate summed over them, "
           "pp = mean per request\n")
@@ -363,6 +396,7 @@ def run(args: argparse.Namespace) -> int:
 
     meta = {"model": model.id, "backend": backend, "mode": mode, "kind": args.sweep_kind,
             "budget_gib": budget.gib, "reserve_gib": budget.reserve_gib,
+            "stream_gb": global_cfg.stream_gb,
             "fill_pct": args.fill, "filler_sha256": fill_sha,
             "filler_kind": args.filler if args.fill else None,
             "filler_mismatches": fill_mismatches, "thinking": args.thinking}

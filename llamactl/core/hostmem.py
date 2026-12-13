@@ -13,10 +13,12 @@ import datetime
 import os
 import re
 import shutil
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 KIB = 1024
 GIB = 1024 ** 3
@@ -156,3 +158,209 @@ def cgroup_of(pid: int, unit: str, *, proc_root: str = "/proc",
             raise HostAbsent(SCOPE_NOT_JOINED)
         sleep(0.05)
 
+
+# ── what a server holds and reads (cgroup + /proc/<pid>) ─────────────────────
+
+@dataclass(frozen=True)
+class Counters:
+    """Cumulative I/O of the server: bytes read from storage (/proc/<pid>/io
+    `read_bytes`), major faults (/proc/<pid>/stat), and file pages its cgroup
+    read again after eviction (memory.stat `workingset_refault_file`)."""
+    read_bytes: int = 0
+    majflt: int = 0
+    refault_file_pages: int = 0
+
+    def __sub__(self, other: Counters) -> Counters:
+        return Counters(self.read_bytes - other.read_bytes, self.majflt - other.majflt,
+                        self.refault_file_pages - other.refault_file_pages)
+
+
+@dataclass(frozen=True)
+class RequestReads:
+    """Storage reads during one measured request, or a concurrent batch of
+    `requests` (then `read_bytes` is the batch total divided by N)."""
+    read_bytes: int
+    majflt: int
+    refault_file_pages: int
+    requests: int = 1
+    total_read_bytes: int | None = None  # the batch's summed delta (N > 1)
+
+    @property
+    def read_gib(self) -> float:
+        return self.read_bytes / GIB
+
+
+def request_reads(delta: Counters, n: int = 1) -> RequestReads:
+    n = max(1, n)
+    return RequestReads(delta.read_bytes // n, delta.majflt // n, delta.refault_file_pages // n,
+                        n, delta.read_bytes if n > 1 else None)
+
+
+@dataclass
+class HostEvidence:
+    """Host memory of one launch, from its own cgroup. Bytes unless named GiB.
+
+    `resident_gib` (largest sampled anon + shmem) is what must fit in RAM;
+    `file_gib` (largest sampled page-cache share) may exceed it. `memory_peak`
+    includes the page cache, so it is an upper bound, not the resident peak.
+    """
+    memory_peak: int | None = None
+    resident_gib: float | None = None
+    file_gib: float | None = None
+    majflt: int | None = None            # over the run
+    read_bytes: int | None = None        # over the run
+    refault_file_pages: int | None = None
+    oom_kill: int = 0
+    memory_max: int | None = None        # the cap, None = unlimited
+    load: RequestReads | None = None     # launch to /health ready; never counts as streaming
+    speed: RequestReads | None = None    # the speed request (largest over thinking modes)
+    fill: RequestReads | None = None     # the fill request (largest over thinking modes)
+
+    def max_request_read_bytes(self) -> int | None:
+        reads = [r.read_bytes for r in (self.speed, self.fill) if r is not None]
+        return max(reads) if reads else None
+
+
+def _read_int(path: Path) -> int | None:
+    try:
+        v = path.read_text().strip()
+    except OSError:
+        return None
+    return int(v) if v.isdigit() else None
+
+
+def _kv_space(path: Path) -> dict[str, int]:
+    """`key 123` lines (memory.stat, memory.events) → dict; unreadable → {}."""
+    out: dict[str, int] = {}
+    try:
+        text = path.read_text()
+    except OSError:
+        return out
+    for line in text.splitlines():
+        k, _, v = line.partition(" ")
+        if v.strip().isdigit():
+            out[k] = int(v)
+    return out
+
+
+class CgroupReader:
+    """The real readers for one scoped server."""
+
+    def __init__(self, pid: int, cgroup: Path, proc_root: str = "/proc") -> None:
+        self.pid, self.cgroup, self.proc = pid, cgroup, Path(proc_root) / str(pid)
+
+    def memory_stat(self) -> dict[str, int]:
+        return _kv_space(self.cgroup / "memory.stat")
+
+    def memory_events(self) -> dict[str, int]:
+        return _kv_space(self.cgroup / "memory.events")
+
+    def parent_oom_kills(self) -> int:
+        """oom_kill of the parent cgroup: hierarchical, and still there after
+        systemd removes the scope of a killed server."""
+        return _kv_space(self.cgroup.parent / "memory.events").get("oom_kill", 0)
+
+    def memory_peak(self) -> int | None:
+        return _read_int(self.cgroup / "memory.peak")
+
+    def memory_max(self) -> int | None:
+        return _read_int(self.cgroup / "memory.max")  # "max" → None
+
+    def counters(self) -> Counters:
+        read = 0
+        for line in _safe_lines(self.proc / "io"):
+            k, _, v = line.partition(":")
+            if k == "read_bytes" and v.strip().isdigit():
+                read = int(v)
+        majflt = 0
+        stat = "".join(_safe_lines(self.proc / "stat"))
+        rest = stat.rsplit(")", 1)[1].split() if ")" in stat else []
+        if len(rest) > 9 and rest[9].isdigit():
+            majflt = int(rest[9])  # field 12 of /proc/<pid>/stat
+        refault = self.memory_stat().get("workingset_refault_file", 0)
+        return Counters(read, majflt, refault)
+
+
+def _safe_lines(path: Path) -> list[str]:
+    try:
+        return path.read_text().splitlines()
+    except OSError:
+        return []
+
+
+class HostMonitor:
+    """Samples a scoped server's cgroup every `interval_s` on a daemon thread
+    (resident = anon + shmem and the file share, largest seen; memory.events),
+    and gives request deltas with mark() / since_mark().
+
+    A sample after a request would miss compute buffers that grow and shrink
+    during it; the thread catches them (a 0.5 s sample can still miss a short
+    spike, so memory.peak is recorded too). Tests pass a fake `reader` and
+    `start_thread=False`, and call sample() themselves.
+    """
+
+    def __init__(self, reader: Any, *, interval_s: float = 0.5,
+                 start_thread: bool = True) -> None:
+        self.reader = reader
+        self.interval_s = interval_s
+        self.resident_max: int | None = None
+        self.file_max: int | None = None
+        self.events: dict[str, int] = {}
+        self.memory_max: int | None = reader.memory_max()
+        self._parent_oom0 = reader.parent_oom_kills()
+        self._mark = reader.counters()
+        self._last = self._mark
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        if start_thread:
+            self._thread = threading.Thread(target=self._run, daemon=True)
+            self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            self.sample()
+            self._stop.wait(self.interval_s)
+
+    def sample(self) -> None:
+        st = self.reader.memory_stat()
+        events = self.reader.memory_events()
+        with self._lock:
+            if st:
+                res = st.get("anon", 0) + st.get("shmem", 0)
+                self.resident_max = max(res, self.resident_max or 0)
+                self.file_max = max(st.get("file", 0), self.file_max or 0)
+            if events:
+                self.events = events
+
+    def counters(self) -> Counters:
+        """Totals since the server started (a fresh process and a fresh cgroup)."""
+        c = self.reader.counters()
+        if c.read_bytes or c.majflt or c.refault_file_pages:
+            self._last = c
+        return self._last
+
+    def mark(self) -> None:
+        self._mark = self.counters()
+
+    def since_mark(self, n: int = 1) -> RequestReads:
+        return request_reads(self.counters() - self._mark, n)
+
+    def final(self) -> HostEvidence:
+        """Stop sampling and read the run's totals. Call before the server stops:
+        systemd removes the scope when it exits (oom_kill then comes from the
+        last sample or the parent cgroup)."""
+        self.sample()
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2 * self.interval_s + 1)
+        totals = self.counters()
+        oom = max(self.events.get("oom_kill", 0),
+                  self.reader.parent_oom_kills() - self._parent_oom0)
+        return HostEvidence(
+            memory_peak=self.reader.memory_peak(),
+            resident_gib=self.resident_max / GIB if self.resident_max is not None else None,
+            file_gib=self.file_max / GIB if self.file_max is not None else None,
+            majflt=totals.majflt, read_bytes=totals.read_bytes,
+            refault_file_pages=totals.refault_file_pages,
+            oom_kill=oom, memory_max=self.memory_max)

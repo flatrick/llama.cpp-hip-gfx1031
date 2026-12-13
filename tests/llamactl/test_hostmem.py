@@ -118,3 +118,93 @@ def test_cgroup_of_gives_up_after_5_s(tmp_path: Path) -> None:
         hm.cgroup_of(77, "u1", proc_root=str(tmp_path), clock=clock, sleep=clock.sleep)
     assert 5.0 <= clock.t < 5.1
 
+
+# ── HostMonitor ───────────────────────────────────────────────────────────────
+
+GIB = 1024 ** 3
+
+
+class FakeReader:
+    """Scripted cgroup: each sample() pops the next memory.stat."""
+
+    def __init__(self, stats: list[dict[str, int]], events: dict[str, int] | None = None,
+                 peak: int | None = None, memory_max: int | None = None) -> None:
+        self.stats, self.events, self.peak, self.max = list(stats), events or {}, peak, memory_max
+        self.io = hm.Counters()
+        self.parent_ooms = 0
+
+    def memory_stat(self) -> dict[str, int]:
+        return self.stats.pop(0) if self.stats else {}
+
+    def memory_events(self) -> dict[str, int]:
+        return self.events
+
+    def parent_oom_kills(self) -> int:
+        return self.parent_ooms
+
+    def memory_peak(self) -> int | None:
+        return self.peak
+
+    def memory_max(self) -> int | None:
+        return self.max
+
+    def counters(self) -> hm.Counters:
+        return self.io
+
+
+def test_resident_memory_from_the_cgroup() -> None:
+    """Scenario: Resident memory from the cgroup."""
+    r = FakeReader([{"anon": int(0.8 * GIB), "shmem": int(0.4 * GIB), "file": 5 * GIB},
+                    {"anon": int(1.2 * GIB), "shmem": int(0.4 * GIB), "file": 20 * GIB},
+                    {"anon": int(0.9 * GIB), "shmem": int(0.4 * GIB), "file": 12 * GIB}],
+                   peak=22 * GIB)
+    mon = hm.HostMonitor(r, start_thread=False)
+    mon.sample()
+    mon.sample()
+    ev = mon.final()  # takes the third sample
+    assert ev.resident_gib == pytest.approx(1.6)
+    assert ev.file_gib == pytest.approx(20.0)
+    assert ev.memory_peak == 22 * GIB and ev.memory_max is None
+
+
+def test_request_deltas_and_batches() -> None:
+    r = FakeReader([])
+    mon = hm.HostMonitor(r, start_thread=False)
+    r.io = hm.Counters(25 * GIB, 900, 10)     # load
+    mon.mark()
+    r.io = hm.Counters(25 * GIB + 400_000_000, 950, 12)
+    one = mon.since_mark()
+    assert (one.read_bytes, one.majflt, one.refault_file_pages) == (400_000_000, 50, 2)
+    mon.mark()
+    r.io = hm.Counters(25 * GIB + 400_000_000 + 4_000_000_000, 1050, 12)
+    batch = mon.since_mark(4)
+    assert batch.read_bytes == 1_000_000_000 and batch.requests == 4
+    assert batch.total_read_bytes == 4_000_000_000
+
+
+def test_final_reads_oom_kill_after_the_scope_is_gone() -> None:
+    r = FakeReader([{"anon": GIB}], memory_max=8 * GIB)
+    mon = hm.HostMonitor(r, start_thread=False)
+    mon.sample()
+    r.parent_ooms = 1   # the scope's own memory.events vanished with the scope
+    ev = mon.final()
+    assert ev.oom_kill == 1 and ev.memory_max == 8 * GIB
+
+
+def test_cgroup_reader_on_a_fake_tree(tmp_path: Path) -> None:
+    cg = tmp_path / "app.slice" / "u1.scope"
+    cg.mkdir(parents=True)
+    (cg / "memory.stat").write_text("anon 100\nfile 200\nshmem 5\nworkingset_refault_file 7\n")
+    (cg / "memory.events").write_text("oom 0\noom_kill 0\n")
+    (cg / "memory.peak").write_text("4096\n")
+    (cg / "memory.max").write_text("max\n")
+    (tmp_path / "app.slice" / "memory.events").write_text("oom_kill 3\n")
+    proc = tmp_path / "proc" / "42"
+    proc.mkdir(parents=True)
+    (proc / "io").write_text("rchar: 1\nread_bytes: 8192\nwrite_bytes: 0\n")
+    fields = ["S"] + ["0"] * 8 + ["77"] + ["0"] * 40   # majflt is field 12
+    (proc / "stat").write_text("42 (llama server) " + " ".join(fields) + "\n")
+    rd = hm.CgroupReader(42, cg, str(tmp_path / "proc"))
+    assert rd.counters() == hm.Counters(8192, 77, 7)
+    assert rd.memory_peak() == 4096 and rd.memory_max() is None
+    assert rd.parent_oom_kills() == 3 and rd.memory_events()["oom_kill"] == 0
