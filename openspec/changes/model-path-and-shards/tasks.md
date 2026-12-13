@@ -30,7 +30,7 @@ Each group is one commit. Every task ends with `python -m pytest -q` and
 
 ## 6. Results evidence (`core/results.py`, every save site)
 
-- [ ] 6.1 `results.save` requires the keyword `model_files` and writes it into the document. Pass it from `plan_cli`, `sweep_cli`, `find_cli` and both bench engines (design D7). Verify the scenario "Model files recorded" in `test_results.py` and `test_plan_cli.py`. Use pyright to confirm that no call site is missing the argument. Then run `python -m pytest -q` and `pyright`.
+- [x] 6.1 `results.save` requires the keyword `model_files` and writes it into the document. Pass it from `plan_cli`, `sweep_cli`, `find_cli` and both bench engines (design D7). Verify the scenario "Model files recorded" in `test_results.py` and `test_plan_cli.py`. Use pyright to confirm that no call site is missing the argument. Then run `python -m pytest -q` and `pyright`.
 
 ## 7. Container mounts (`core/lifecycle.py`, `run.py`, AGENTS.md)
 

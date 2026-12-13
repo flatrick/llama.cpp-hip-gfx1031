@@ -27,8 +27,9 @@ def _runner(cmd: list[str], env: dict[str, str]) -> str:
 
 
 def _setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, settings: dict[str, Any],
-           moe: bool) -> None:
-    model = ModelConfig(id="m", name="M", fixed={"hf": "o/r:Q"}, settings=settings, backends={},
+           moe: bool, fixed: dict[str, Any] | None = None) -> None:
+    model = ModelConfig(id="m", name="M", fixed=fixed or {"hf": "o/r:Q"}, settings=settings,
+                        backends={},
                         presets={}, images={}, path=tmp_path / "m.toml")
     gguf = tmp_path / "m.gguf"
     gguf.write_bytes(b"GGUF")
@@ -106,3 +107,14 @@ def test_plan_no_save(monkeypatch, tmp_path) -> None:
     _setup(monkeypatch, tmp_path, {"ctx_size": 65536}, moe=True)
     plan_cli.run(_args(tmp_path, ctx=[65536], no_save=True))
     assert not (tmp_path / "results").exists()
+
+
+def test_plan_records_model_files(monkeypatch, tmp_path) -> None:
+    shard = tmp_path / "ple.gguf_file"
+    shard.write_bytes(b"PLE")
+    _setup(monkeypatch, tmp_path, {"ctx_size": 65536, "n_cpu_moe": 33}, moe=True,
+           fixed={"model": str(tmp_path / "m.gguf"), "shard": str(shard)})
+    plan_cli.run(_args(tmp_path, ctx=[65536]))
+    [saved] = (tmp_path / "results" / "m").glob("*-plan.json")
+    assert json.loads(saved.read_text())["model_files"] == [
+        {"path": str(tmp_path / "m.gguf"), "bytes": 4}, {"path": str(shard), "bytes": 3}]

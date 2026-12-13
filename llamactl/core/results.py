@@ -3,7 +3,8 @@
     results/<model-id>/<UTC timestamp>-<kind>.json
 
 Each file carries what the numbers were measured on (llama.cpp build and gfx
-targets, kernel, ROCm, GPU memory in use before the run) next to the settings
+targets, kernel, ROCm, GPU memory in use before the run, model files and their
+sizes) next to the settings
 and the results, so a number can be traced and compared after a rebuild.
 """
 from __future__ import annotations
@@ -39,9 +40,11 @@ def evidence(gpu: GpuMem | None = None,
 
 
 def save(results_dir: Path, model_id: str, kind: str, payload: dict[str, Any], *,
+         model_files: list[dict[str, Any]],
          now: datetime.datetime | None = None,
          evidence_fn: Callable[[], dict[str, Any]] | None = None) -> Path:
-    """Write payload plus evidence; returns the file path."""
+    """Write payload plus evidence; returns the file path. `model_files` (path and
+    byte size of the model file and each shard) ties the numbers to the weights."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
     folder = results_dir / _SAFE.sub("_", model_id)
@@ -56,6 +59,7 @@ def save(results_dir: Path, model_id: str, kind: str, payload: dict[str, Any], *
         "kind": kind,
         "time_utc": now.isoformat(),
         **(evidence_fn() if evidence_fn else evidence()),
+        "model_files": model_files,
         **payload,
     }
     path.write_text(json.dumps(doc, indent=2, default=_default))

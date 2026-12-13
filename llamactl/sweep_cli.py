@@ -20,6 +20,7 @@ from llamactl.cli_common import (
     load_filler,
     load_model_context,
     local_model,
+    model_files,
     make_projector,
 )
 from llamactl.core import results as results_store
@@ -316,8 +317,11 @@ def run(args: argparse.Namespace) -> int:
         arms = [sw.fit_arm(args.fit_target, args.fit_ctx)]
 
     projector: Projector | None
+    main_gguf: Path | None = None
     try:
-        projector = make_projector(ctx, local_model(ctx), binary=fit_bin)
+        facts = local_model(ctx)
+        main_gguf = facts.path
+        projector = make_projector(ctx, facts, binary=fit_bin)
     except CliError as exc:
         projector = None
         print(f"(no projection column: {exc})", file=sys.stderr)
@@ -371,6 +375,7 @@ def run(args: argparse.Namespace) -> int:
         path = results_store.save(
             args.repo_root / "results", model.id, f"sweep-{args.sweep_kind}",
             {**meta, "settings": base, "arms": sw.arm_dicts(results)},
+            model_files=model_files(ctx, main_gguf),
             evidence_fn=lambda: results_store.evidence(budget.gpu))
         print(f"\nsaved {path.relative_to(args.repo_root)}")
     return 0

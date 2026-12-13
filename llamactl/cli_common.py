@@ -152,16 +152,25 @@ def local_model(ctx: ModelContext) -> ModelFacts:
         raise CliError(f"cannot read {path}: {exc}") from exc
 
 
-def model_files(ctx: ModelContext) -> list[dict[str, Any]]:
+def model_files(ctx: ModelContext, main: Path | None = None) -> list[dict[str, Any]]:
     """Evidence of the weights measured: path and byte size of the main GGUF and
-    of each shard (e.g. an engram)."""
-    out: list[dict[str, Any]] = []
-    for p in [model_gguf(ctx), *ctx.model.shards]:
+    of each shard (e.g. an engram). `main` is the file `local_model` already found;
+    without it the main file is looked up again. An `hf` model that is not in the
+    caches is recorded with path and bytes None rather than failing the save."""
+    if main is None:
         try:
-            size: int | None = p.stat().st_size
-        except OSError:
-            size = None
-        out.append({"path": str(p), "bytes": size})
+            main = model_gguf(ctx)
+        except CliError:
+            main = None
+    out: list[dict[str, Any]] = []
+    for p in [main, *ctx.model.shards]:
+        size: int | None = None
+        if p is not None:
+            try:
+                size = p.stat().st_size
+            except OSError:
+                pass
+        out.append({"path": str(p) if p is not None else None, "bytes": size})
     return out
 
 
