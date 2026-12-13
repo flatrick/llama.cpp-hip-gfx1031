@@ -65,9 +65,9 @@ and the user's approval first.
 
 These runs need `qwen4-35b-a3b-ple` to resolve to `load_mode = "mmap"` on ROCm (task 9.2). Without that, a capped `load_mode = "none"` arm is killed by the cap instead of streaming.
 
-- [ ] 10.1 With the user's approval, run `python -m llamactl sweep moe qwen4-35b-a3b-ple --values 35 --ram-cap 16 8 --cold --fill 8 2>&1 | tee` a log file under `results/`. Verify that both arms record host evidence, the 16 GiB and 8 GiB arms read several GB per request, and both are `streaming`. Compare their speeds with the probe table in `proposal.md`. While an arm runs, check the scenario "Server runs in its own scope": `cat /proc/<server pid>/cgroup` names a `llamactl-qwen4-35b-a3b-ple-…` scope unit, and `systemctl --user list-units 'llamactl-*'` no longer lists it after the sweep.
+- [x] 10.1 With the user's approval, run `python -m llamactl sweep moe qwen4-35b-a3b-ple --values 35 --ram-cap 16 8 --cold --fill 8 2>&1 | tee` a log file under `results/`. Verify that both arms record host evidence, the 16 GiB and 8 GiB arms read several GB per request, and both are `streaming`. Compare their speeds with the probe table in `proposal.md`. While an arm runs, check the scenario "Server runs in its own scope": `cat /proc/<server pid>/cgroup` names a `llamactl-qwen4-35b-a3b-ple-…` scope unit, and `systemctl --user list-units 'llamactl-*'` no longer lists it after the sweep.
 - [ ] 10.2 With the user's approval, check the `stream_gb` default (design, Risks): run one cold sweep arm of `qwen4-35b-a3b-ple` with free RAM and `--fill 80`. Verify that its fill request reads less than 3 GiB. If it reads more, report the value and propose a new default to the user before changing it.
-- [ ] 10.3 Run `openspec validate storage-streaming --strict` and check that every spec scenario names a test or a step in this file.
+- [x] 10.3 Run `openspec validate storage-streaming --strict` and check that every spec scenario names a test or a step in this file.
 
 ## Workflow follow-up
 

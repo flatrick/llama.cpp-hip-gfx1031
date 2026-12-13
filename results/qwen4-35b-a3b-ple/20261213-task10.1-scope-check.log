@@ -1,0 +1,9 @@
+20:58:09 pid 346604
+0::/user.slice/user-1000.slice/user@1000.service/app.slice/llamactl-qwen4-35b-a3b-ple-20261213T205806Z-1.scope
+17179869184
+21:00:09 pid 347316
+0::/user.slice/user-1000.slice/user@1000.service/app.slice/llamactl-qwen4-35b-a3b-ple-20261213T210006Z-2.scope
+8589934592
+sweep exit 0
+after sweep:
+(end of list)
