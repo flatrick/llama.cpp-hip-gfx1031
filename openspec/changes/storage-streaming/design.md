@@ -175,8 +175,8 @@ real verdict comes from the measured arm.
 The spec requires that the projection for the measured engram config is not
 below 10.95 GiB. The cause is open (proposal). The first task compares, item
 by item, the server's load log (`--verbosity 4` buffer lines: ROCm0 model,
-KV, RS, compute, the MTP draft context) with the fit-params breakdown
-(model 5134, context 1754, compute 2080 MiB) and the 0.75 GiB MTP margin.
+KV, RS, compute, the MTP draft context) with the fit-params breakdown and the
+0.75 GiB MTP margin.
 
 - If a missing flag in `MEMORY_KEYS` explains it (for example `lazy_mode` or
   `load_mode` not passed to fit-params), pass the flag.
@@ -185,6 +185,56 @@ KV, RS, compute, the MTP draft context) with the fit-params breakdown
   and add the key to `unprojected()`.
 - The decision and the measured items go into this design before the fix is
   coded.
+
+**Measured (2026-12-13, b13111, `qwen4-35b-a3b-ple`, `n_cpu_moe 35`, ctx
+130048, ubatch 2048, batch 4096, q8_0 KV, `load_mode = "mmap"`).** Evidence:
+`results/qwen4-35b-a3b-ple/20261213-vram-gap-server-load.log` (server log of
+the sweep arm) and `20261213-draft-fit-ub{512,1024}-c{32768,130048}.log`
+(`llama-server -lv 4`, stopped after "model loaded"; same flags plus
+`--spec-type draft-mtp --spec-draft-n-max 2`).
+
+| ROCm0 item (load log) | MiB | In fit-params? |
+|---|---|---|
+| model | 5700.7 | yes |
+| KV 1349.4 + 337.4, rotation 2.7 + 2.5, RS 68.1 | 1760.0 | yes |
+| compute | 1524.6 | yes |
+| MTP draft KV 254.0 + 63.5 | 317.5 | no |
+| MTP draft compute | 1101.0 | no |
+| MTP `h_nextn` | 128.0 | no |
+| sum | 10531.8 (10.29 GiB) | |
+
+- The fit-params breakdown at these settings is 5700 / 1760 / 1524 MiB (the
+  server's own fit step logs the same). The 5134 / 1754 / 2080 in the task
+  text came from other settings.
+- Measured after load: 10.45–10.47 GiB (four arms). 0.17 GiB has no log line
+  (runtime overhead; not itemized).
+- Measured at 8712 tokens (`sweep --fill 7`, three arms): 11.11–11.13 GiB,
+  +0.64–0.68 GiB over load, in both load modes. Context checkpoints do not
+  explain it (3 alive × 68 MiB at the end). The probe peak of 10.95 GiB is the
+  same growth at 8k. Source not identified.
+- `llama-fit-params` rejects `--spec-type` (b13111), so no missing flag can
+  close the gap: the MTP draft context is unprojected memory.
+
+**Draft context as a function of settings** (fitted on this model only):
+
+- Draft KV = ctx × 2560 B. 2048 B is one attention layer's f16 K+V
+  (2 KV heads × (256 + 256) × 2 B; the draft KV is f16 by default); 512 B is
+  its compressed cache (`compress_ratio 4` on block 40). Exact at 32768 and
+  130048.
+- Draft compute ≈ ubatch × (0.1439 + 3.035e-6 × ctx) MiB. Fitted on
+  (1024, 32768) = 249.2 and (1024, 130048) = 551.6 MiB; predicts 1103.1 vs
+  1101.0 at (2048, 130048), 124.6 vs 124.9 at (512, 32768) and 275.8 vs
+  292.7 at (512, 130048).
+- `h_nextn` = 128.0 MiB at batch 4096; assumed n_embd × hyper-connection
+  count × batch × 4 B (2048 × 4 × 4096 × 4 B = 128 MiB; not tested at another
+  batch).
+
+**Proposed fix (pending user decision):** replace the fixed 0.75 GiB MTP
+margin with the computed draft context above, plus a fixed 0.75 GiB margin
+for request-time growth, and keep "spec_type" in `unprojected()`. At the
+measured settings: 8985 + 1549 + 768 MiB = 11.04 GiB ≥ 10.95 GiB. The
+coefficients are measured on one model; other MTP models keep them as an
+assumption until a load log confirms them.
 
 ### D9. Page cache: `fadvise` drop and `fincore` read
 
