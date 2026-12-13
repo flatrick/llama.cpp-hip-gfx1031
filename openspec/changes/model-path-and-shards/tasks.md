@@ -39,9 +39,9 @@ Each group is one commit. Every task ends with `python -m pytest -q` and
 
 ## 8. Integration on this machine (needs the user's go-ahead)
 
-- [ ] 8.1 With the user's approval, edit the uncommitted `configs/models/qwen4-35b-a3b-dld.toml`: move `shard` to the top level. Verify that `python run.py --list` shows it without an error. Then report the expected load error for `qwen4-35b-a3b-mtp.toml` (`shard` in `[settings]` with `hf`) to the user. Do not edit that file without approval.
-- [ ] 8.2 After `python -m llamactl machine` shows the GPU is idle, and with the user's approval, run `python -m llamactl plan qwen4-35b-a3b-dld --no-save 2>&1 | tee /tmp/plan-dld.log`. Verify that the fit-params command contains `--shard`, and that no "incomplete model" error appears.
-- [ ] 8.3 With the user's approval, start `python run.py --model qwen4-35b-a3b-dld` on the native build b13111. Verify that the log contains "GGUF split ... not found, assuming it only holds the per-layer embedding table" (or "tensor 'per_layer_token_embd.weight' overridden by ...") and that `/props` answers. This confirms the design's one unverified assumption.
+- [x] 8.1 With the user's approval, edit the uncommitted `configs/models/qwen4-35b-a3b-dld.toml`: move `shard` to the top level. Verify that `python run.py --list` shows it without an error. Then report the expected load error for `qwen4-35b-a3b-mtp.toml` (`shard` in `[settings]` with `hf`) to the user. Do not edit that file without approval.
+- [x] 8.2 After `python -m llamactl machine` shows the GPU is idle, and with the user's approval, run `python -m llamactl plan qwen4-35b-a3b-dld --no-save 2>&1 | tee /tmp/plan-dld.log`. Verify that the fit-params command contains `--shard`, and that no "incomplete model" error appears.
+- [x] 8.3 With the user's approval, start `python run.py --model qwen4-35b-a3b-dld` on the native build b13111. Verify that the log contains "GGUF split ... not found, assuming it only holds the per-layer embedding table" (or "tensor 'per_layer_token_embd.weight' overridden by ...") and that `/props` answers. This confirms the design's one unverified assumption.
 
 ## Workflow follow-up
 

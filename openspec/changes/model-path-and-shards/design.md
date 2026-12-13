@@ -31,9 +31,16 @@ requirements.
     paths)
 - **Native binary:** b13111 (`218c576c89`). Its `llama-server --help` lists
   `--ple, --shard FNAME,...`.
-- **Assumption, not checked:** b13111 also has the loader's split-skip logic,
-  because it is newer than the submodule (~b13019). No engram model has been
-  launched yet.
+- **Verified 2026-12-13 on b13111:** the loader skips the missing split when an
+  engram is given. Re-derive with the `qwen4-35b-a3b-dld` config (`model` =
+  `Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf` with `-00002` absent, `shard` =
+  `Qwen4-35B-A3B-engram-Q8_0.gguf_file`, 21760487616 bytes):
+  `python run.py --model qwen4-35b-a3b-dld --set load_mode=mmap --set verbosity=4
+  --ctx-size 16384 --n-cpu-moe 41`. The log prints "GGUF split …-00002-of-00002.gguf
+  not found, assuming it only holds the per-layer embedding table" and "appended
+  extra GGUF shard … (declared split numbering ignored)", and `/props` answers.
+  The same `llama-fit-params -m <split 1>` call without `--shard` fails with
+  "failed to load GGUF split …-00002-of-00002.gguf", so the skip needs the shard.
 
 ## Goals / Non-Goals
 
@@ -146,10 +153,9 @@ container_groups` call it after the cache mounts.
 
 ## Risks / Trade-offs
 
-- **The PLE skip on the native build is unverified** (b13111; source read only
-  at `7f6ead10d`). → The first real launch of `qwen4-35b-a3b-dld` checks it.
-  If it fails, the loader error names the cause, and llamactl's behaviour
-  stays correct.
+- **The PLE skip depends on the llama.cpp build.** Verified on b13111 (see
+  Context); an older build without it fails with the loader's split error,
+  and llamactl's behaviour stays correct.
 - **A rewritten argv order could change existing launches.** → For `hf`
   configs, `fixed` is `{hf: ...}` and gives the same `-hf X` first group as
   today. A unit test pins the argv of an existing config before and after the
