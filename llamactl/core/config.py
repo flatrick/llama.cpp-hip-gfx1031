@@ -159,7 +159,10 @@ def _check_sections(path: Path, fixed: dict[str, Any],
             if key in fixed:
                 raise ConfigError(f"{path}: '{key}' is set at the top level and again in "
                                   f"[{section}]; top-level keys are fixed for the model id")
-            if key in TOP_LEVEL_ONLY or key in UNSUPPORTED_SOURCES:
+            if key in UNSUPPORTED_SOURCES:
+                raise ConfigError(f"{path}: unsupported model source '{key}' in [{section}]; "
+                                  "set 'model' (local path) or 'hf' at the top level")
+            if key in TOP_LEVEL_ONLY:
                 raise ConfigError(f"{path}: '{key}' in [{section}] belongs at the top level "
                                   "(one model config per set of weights)")
 

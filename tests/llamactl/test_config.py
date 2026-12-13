@@ -448,3 +448,8 @@ def test_readme_model_examples_load(tmp_path: Path, monkeypatch) -> None:
     engram = load_model(write(tmp_path, "engram.toml", blocks[1]))
     assert engram.model_path is not None and engram.model_path.is_relative_to(tmp_path)
     assert len(engram.shards) == 1
+
+
+def test_unsupported_source_in_a_section_is_not_sent_to_the_top_level(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match=r"unsupported model source 'hf_repo' in \[presets\.x\]"):
+        build(tmp_path, {"hf": "org/repo:Q8_0", "presets": {"x": {"hf_repo": "o/r"}}})
