@@ -19,6 +19,7 @@ from llamactl.core.config import (
 )
 from llamactl.core import filler
 from llamactl.core.gguf import ModelFacts, model_facts, resolve_gguf_path
+from llamactl.core.hostmem import MemInfo, host_budget_gib, read_meminfo
 from llamactl.core.machine import GpuMem, budget_gib, read_gpu_mem
 from llamactl.core.project import Projector
 
@@ -75,6 +76,8 @@ def add_budget_args(p: argparse.ArgumentParser) -> None:
                    help="VRAM to leave for other processes (default: reserve_gb)")
     p.add_argument("--budget", type=float, metavar="GIB",
                    help="fixed model budget instead of total - used now - reserve")
+    p.add_argument("--ram-budget", type=float, metavar="GIB",
+                   help="fixed host RAM budget instead of MemAvailable now - ram_reserve_gb")
 
 
 @dataclass
@@ -107,6 +110,12 @@ class Budget:
     gpu: GpuMem | None
     reserve_gib: float
     fixed: bool
+    # Host RAM: budget for resident memory (None when /proc/meminfo is unreadable
+    # and no --ram-budget was given), the meminfo it came from, and the reserve.
+    host_gib: float | None = None
+    meminfo: MemInfo | None = None
+    ram_reserve_gib: float = 4.0
+    host_fixed: bool = False
 
     def describe(self) -> str:
         if self.fixed or self.gpu is None:
@@ -115,15 +124,33 @@ class Budget:
         return (f"GPU {g.vram_total_gib:.2f} GiB · in use now {g.vram_used_gib:.2f} · "
                 f"reserve {self.reserve_gib:.2f} → budget {self.gib:.2f} GiB for the model")
 
+    def describe_host(self) -> str:
+        if self.host_gib is None:
+            return "RAM budget unknown (/proc/meminfo unreadable; pass --ram-budget GIB)"
+        if self.host_fixed or self.meminfo is None:
+            return f"RAM budget {self.host_gib:.2f} GiB (fixed)"
+        m = self.meminfo
+        return (f"RAM {m.total_gib:.2f} GiB · available now {m.available_gib:.2f} · "
+                f"reserve {self.ram_reserve_gib:.2f} → budget {self.host_gib:.2f} GiB resident")
 
-def live_budget(args: argparse.Namespace, global_cfg: GlobalConfig) -> Budget:
+
+def live_budget(args: argparse.Namespace, global_cfg: GlobalConfig,
+                proc_root: str = "/proc") -> Budget:
     reserve = args.reserve if getattr(args, "reserve", None) is not None else global_cfg.reserve_gb
+    ram_reserve = global_cfg.ram_reserve_gb
+    meminfo = read_meminfo(proc_root)
+    fixed_ram = getattr(args, "ram_budget", None)
+    host_gib = (float(fixed_ram) if fixed_ram is not None
+                else host_budget_gib(meminfo, ram_reserve) if meminfo is not None else None)
     gpu = read_gpu_mem()
     if getattr(args, "budget", None) is not None:
-        return Budget(args.budget, gpu, reserve, fixed=True)
-    if gpu is None:
+        vram, fixed = float(args.budget), True
+    elif gpu is None:
         raise CliError("cannot read GPU memory from sysfs; pass --budget GIB")
-    return Budget(budget_gib(gpu, reserve), gpu, reserve, fixed=False)
+    else:
+        vram, fixed = budget_gib(gpu, reserve), False
+    return Budget(vram, gpu, reserve, fixed, host_gib=host_gib, meminfo=meminfo,
+                  ram_reserve_gib=ram_reserve, host_fixed=fixed_ram is not None)
 
 
 def model_gguf(ctx: ModelContext) -> Path:

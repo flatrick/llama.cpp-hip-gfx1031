@@ -21,6 +21,7 @@ from typing import Any
 from llamactl.bench_cli import default_depths, server_header, server_payload, server_summary, summary
 from llamactl.cli_common import (
     CliError,
+    ModelContext,
     add_budget_args,
     add_model_args,
     build_tools,
@@ -233,7 +234,7 @@ def run(args: argparse.Namespace) -> int:
     if res.winner is None:
         print("\nno setting measured ok; try a smaller --ctx, a lower --reserve, or "
               "`llamactl sweep` by hand")
-        _save(args, ctx.model.id, payload, budget, model_files(ctx, facts.path))
+        _save(args, ctx, payload, budget, model_files(ctx, facts.path))
         return 1
     win = res.winner
     winner = fd.winner_settings(win, keys)
@@ -285,7 +286,7 @@ def run(args: argparse.Namespace) -> int:
             print(f"  wrote {line}")
     else:
         print("  add --write to store this in the model config")
-    _save(args, ctx.model.id, payload, budget, model_files(ctx, facts.path))
+    _save(args, ctx, payload, budget, model_files(ctx, facts.path))
     return 0
 
 
@@ -312,11 +313,13 @@ def _server_speed(args: argparse.Namespace, env: sw.SweepEnv, wset: dict[str, An
     payload["bench_server"] = {k: v for k, v in sp.items() if k not in ("rows", "engine")}
 
 
-def _save(args: argparse.Namespace, model_id: str, payload: dict[str, Any], budget: Any,
+def _save(args: argparse.Namespace, ctx: ModelContext, payload: dict[str, Any], budget: Any,
           files: list[dict[str, Any]]) -> None:
     if args.no_save:
         return
-    path = results_store.save(args.repo_root / "results", model_id, "find", payload,
+    path = results_store.save(args.repo_root / "results", ctx.model.id, "find", payload,
                               model_files=files,
-                              evidence_fn=lambda: results_store.evidence(budget.gpu))
+                              evidence_fn=lambda: results_store.evidence(
+                                  budget.gpu, global_cfg=ctx.global_cfg,
+                                  meminfo=budget.meminfo, host_gib=budget.host_gib))
     print(f"saved {path.relative_to(args.repo_root)}")

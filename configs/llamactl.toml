@@ -8,6 +8,10 @@ reserve_gb = 1.5              # VRAM to leave for other processes (desktop, brow
 name_prefix = "llamactl"      # container-name / label prefix
 slots = 4                     # parallel slots `sweep slots` tests when --slots is not
                               # given (4 = llama-server's auto slot count)
+ram_reserve_gb = 4.0          # host RAM to leave for other processes;
+                              # host budget = MemAvailable now - ram_reserve_gb
+stream_gb = 3.0               # a measured request reading more than this (GiB)
+                              # from storage marks the arm `streaming`
 
 # Cache mounts (defaults shown; uncomment to override)
 # hf_cache = "~/.cache/huggingface"

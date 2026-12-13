@@ -235,7 +235,8 @@ def _run_server(args: argparse.Namespace, ctx: ModelContext, facts: ModelFacts) 
         path = results.save(args.repo_root / "results", ctx.model.id, "bench", {
             "backend": ctx.backend, "mode": mode, "settings": s,
             **server_payload(res, args.samplers, reps),
-        }, model_files=model_files(ctx, facts.path), evidence_fn=lambda: results.evidence(gpu))
+        }, model_files=model_files(ctx, facts.path), evidence_fn=lambda: results.evidence(
+            gpu, global_cfg=ctx.global_cfg))
         print(f"\nsaved {path.relative_to(args.repo_root)}")
     return 130 if res.interrupted else 0
 
@@ -298,7 +299,8 @@ def _run_llama_bench(args: argparse.Namespace, ctx: ModelContext, facts: ModelFa
         path = results.save(args.repo_root / "results", ctx.model.id, "bench", {
             "engine": "llama-bench", "backend": ctx.backend, "settings": s, "argv": argv,
             "rows": rows, "not_benched": bn.not_benched(s),
-        }, model_files=model_files(ctx, facts.path), evidence_fn=lambda: results.evidence(gpu))
+        }, model_files=model_files(ctx, facts.path), evidence_fn=lambda: results.evidence(
+            gpu, global_cfg=ctx.global_cfg))
         print(f"\nsaved {path.relative_to(args.repo_root)}")
     return 0
 

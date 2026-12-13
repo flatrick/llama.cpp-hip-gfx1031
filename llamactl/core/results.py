@@ -3,8 +3,8 @@
     results/<model-id>/<UTC timestamp>-<kind>.json
 
 Each file carries what the numbers were measured on (llama.cpp build and gfx
-targets, kernel, ROCm, GPU memory in use before the run, model files and their
-sizes) next to the settings
+targets, kernel, ROCm, GPU memory in use before the run, host RAM before the
+run, model files and their sizes) next to the settings
 and the results, so a number can be traced and compared after a rebuild.
 """
 from __future__ import annotations
@@ -17,6 +17,8 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
 
+from llamactl.core.config import GlobalConfig
+from llamactl.core.hostmem import MemInfo, host_budget_gib, read_meminfo
 from llamactl.core.machine import GpuMem, environment, read_gpu_mem
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -31,11 +33,26 @@ def _default(o: Any) -> Any:
 
 
 def evidence(gpu: GpuMem | None = None,
-             env_fn: Callable[[], dict[str, str | None]] = environment) -> dict[str, Any]:
+             env_fn: Callable[[], dict[str, str | None]] = environment, *,
+             global_cfg: GlobalConfig | None = None,
+             meminfo: MemInfo | None = None,
+             host_gib: float | None = None) -> dict[str, Any]:
+    """What the run was measured on: build, GPU memory and host RAM before it.
+
+    `host_gib` is the host budget the command used (a fixed --ram-budget, or the
+    live one); without it the live budget is derived from `meminfo`."""
     gpu = gpu if gpu is not None else read_gpu_mem()
+    meminfo = meminfo if meminfo is not None else read_meminfo()
+    g = global_cfg or GlobalConfig()
+    if host_gib is None and meminfo is not None:
+        host_gib = host_budget_gib(meminfo, g.ram_reserve_gb)
     return {
         "environment": env_fn(),
         "gpu_before": asdict(gpu) if gpu else None,
+        "host_before": meminfo.as_dict() if meminfo else None,
+        "host_budget_gib": host_gib,
+        "ram_reserve_gb": g.ram_reserve_gb,
+        "stream_gb": g.stream_gb,
     }
 
 
@@ -71,6 +88,20 @@ def bench_engine(doc: dict[str, Any]) -> str:
     the server engine existed have no `engine` field and were llama-bench."""
     engine = doc.get("engine")
     return engine if isinstance(engine, str) and engine else "llama-bench"
+
+
+HOST_NOT_RECORDED = "not recorded"
+
+
+def host_absent(item: dict[str, Any]) -> str | None:
+    """Why a saved result, arm or bench row has no host evidence, or None when it has.
+
+    Files written before host evidence existed have neither `host` (arm, row) nor
+    `host_before` (file) nor a `host_absent` reason; they read as `not recorded`."""
+    if isinstance(item.get("host"), dict) or isinstance(item.get("host_before"), dict):
+        return None
+    reason = item.get("host_absent")
+    return reason if isinstance(reason, str) and reason else HOST_NOT_RECORDED
 
 
 def load_all(results_dir: Path, model_id: str | None = None) -> list[dict[str, Any]]:

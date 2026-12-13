@@ -37,7 +37,7 @@ def _setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, settings: dict[str, 
     monkeypatch.setattr(bench_cli, "read_gpu_mem", lambda: None)
     monkeypatch.setattr(bench_cli, "check_health", lambda port: ServerState.STARTING)
     monkeypatch.setattr(bench_cli.shutil, "which", lambda name: "/usr/bin/llama-bench")
-    monkeypatch.setattr(bench_cli.results, "evidence", lambda gpu=None: {"environment": {}})
+    monkeypatch.setattr(bench_cli.results, "evidence", lambda gpu=None, **kw: {"environment": {}})
 
     def fake_run(binary: str, gguf: str, argv: list[str], *, backend: str) -> Iterator[bn.BenchRow]:
         captured["argv"] = argv

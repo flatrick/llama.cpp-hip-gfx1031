@@ -148,7 +148,9 @@ def run(args: argparse.Namespace) -> int:
     if not args.no_save:
         path = results.save(args.repo_root / "results", ctx.model.id, "plan", plan,
                             model_files=model_files(ctx, facts.path),
-                            evidence_fn=lambda: results.evidence(budget.gpu))
+                            evidence_fn=lambda: results.evidence(
+                                budget.gpu, global_cfg=ctx.global_cfg, meminfo=budget.meminfo,
+                                host_gib=budget.host_gib))
         print(f"saved {path.relative_to(args.repo_root)}")
     return 0
 

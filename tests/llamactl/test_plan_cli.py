@@ -42,7 +42,7 @@ def _setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, settings: dict[str, 
         9000 / 1024, GpuMem(1.0, 12.0, 0.0), 1.5, fixed=False))
     monkeypatch.setattr(plan_cli, "make_projector", lambda c, f: Projector(
         "/x", gguf, backend="vulkan", runner=_runner))
-    monkeypatch.setattr(plan_cli.results, "evidence", lambda gpu=None: {"environment": {}})
+    monkeypatch.setattr(plan_cli.results, "evidence", lambda gpu=None, **kw: {"environment": {}})
 
 
 def _args(tmp_path: Path, **kw: Any) -> argparse.Namespace:

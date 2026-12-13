@@ -108,7 +108,7 @@ def _setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, budget_gib: float,
                         lambda c, f, binary=None: Projector("/x", gguf, backend="vulkan",
                                                                runner=_fit_runner))
     monkeypatch.setattr(find_cli.sw, "make_env", lambda **kw: server.env())
-    monkeypatch.setattr(find_cli.results_store, "evidence", lambda gpu=None: {"environment": {}})
+    monkeypatch.setattr(find_cli.results_store, "evidence", lambda gpu=None, **kw: {"environment": {}})
     monkeypatch.setattr(find_cli.shutil, "which", lambda n: "/usr/bin/llama-bench")
     monkeypatch.setattr(find_cli, "load_filler", lambda root: FILLER)
 
