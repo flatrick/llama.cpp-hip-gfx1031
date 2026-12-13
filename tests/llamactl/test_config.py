@@ -236,6 +236,28 @@ def test_load_global_invalid_slots_raises(tmp_path: Path, raw: str) -> None:
         load_global(write(tmp_path, "g.toml", raw + "\n"))
 
 
+def test_load_global_host_keys_default_and_set(tmp_path: Path) -> None:
+    cfg = load_global(write(tmp_path, "a.toml", "port = 8080\n"))
+    assert (cfg.ram_reserve_gb, cfg.stream_gb) == (4.0, 3.0)
+    cfg = load_global(write(tmp_path, "b.toml", "ram_reserve_gb = 6\nstream_gb = 2.5\n"))
+    assert (cfg.ram_reserve_gb, cfg.stream_gb) == (6.0, 2.5)
+
+
+@pytest.mark.parametrize("raw", ['ram_reserve_gb = "four"', "ram_reserve_gb = 0",
+                                 "ram_reserve_gb = -1", "ram_reserve_gb = true"])
+def test_load_global_invalid_ram_reserve_raises(tmp_path: Path, raw: str) -> None:
+    """Scenario: Invalid reserve."""
+    with pytest.raises(ConfigError, match="ram_reserve_gb"):
+        load_global(write(tmp_path, "g.toml", raw + "\n"))
+
+
+@pytest.mark.parametrize("raw", ["stream_gb = 0", 'stream_gb = "3"', "stream_gb = -2"])
+def test_load_global_invalid_stream_threshold_raises(tmp_path: Path, raw: str) -> None:
+    """Scenario: Invalid stream threshold."""
+    with pytest.raises(ConfigError, match="stream_gb"):
+        load_global(write(tmp_path, "g.toml", raw + "\n"))
+
+
 def test_checked_in_global_config_equals_defaults() -> None:
     repo_root = Path(__file__).resolve().parents[2]
     cfg = load_global(repo_root / "configs" / "llamactl.toml")

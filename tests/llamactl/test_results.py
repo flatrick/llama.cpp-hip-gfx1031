@@ -63,6 +63,33 @@ def test_evidence_uses_given_gpu() -> None:
     assert ev["gpu_before"]["vram_used_gib"] == 1.0 and ev["gpu_before"]["card"] == "card1"
 
 
+def test_evidence_records_host_state() -> None:
+    from llamactl.core.config import GlobalConfig
+    from llamactl.core.hostmem import MemInfo
+    mi = MemInfo(32 * 1024 * 1024, 25 * 1024 * 1024, 0)
+    ev = rs.evidence(GpuMem(1.0, 12.0, 0.1), env_fn=lambda: {}, meminfo=mi,
+                     global_cfg=GlobalConfig(ram_reserve_gb=5.0, stream_gb=2.0))
+    assert ev["host_before"] == {"MemTotal": 32 * 1024 * 1024, "MemAvailable": 25 * 1024 * 1024,
+                                 "SwapTotal": 0}
+    assert ev["host_budget_gib"] == 20.0
+    assert (ev["ram_reserve_gb"], ev["stream_gb"]) == (5.0, 2.0)
+    fixed = rs.evidence(GpuMem(1.0, 12.0, 0.1), env_fn=lambda: {}, meminfo=mi, host_gib=12.0)
+    assert fixed["host_budget_gib"] == 12.0
+
+
+def test_old_results_without_host_evidence(tmp_path: Path) -> None:
+    """Scenario: Old results without host evidence."""
+    p = rs.save(tmp_path, "m", "sweep-moe", {"arms": [{"label": "35"}]}, model_files=[],
+                now=T0, evidence_fn=_ev)
+    doc = rs.load_all(tmp_path, "m")[0]
+    assert doc["_path"] == str(p)
+    assert rs.host_absent(doc) == "not recorded"
+    assert rs.host_absent(doc["arms"][0]) == "not recorded"
+    assert rs.host_absent({"host_absent": "container"}) == "container"
+    assert rs.host_absent({"host": {"resident_gib": 1.6}}) is None
+    assert rs.host_absent({"host_before": {"MemTotal": 1}}) is None
+
+
 def test_model_files_recorded(tmp_path: Path) -> None:
     files = [{"path": "/m/a.gguf", "bytes": 10}, {"path": "/e/ple.gguf_file", "bytes": 3}]
     p = rs.save(tmp_path, "m", "plan", {"rows": []}, model_files=files, now=T0, evidence_fn=_ev)

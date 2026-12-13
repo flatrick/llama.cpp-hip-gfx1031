@@ -27,6 +27,12 @@ class GlobalConfig:
     # Parallel slots for `sweep slots` when --slots is not given; 4 = llama-server's
     # auto slot count (several agents on one server).
     slots: int = 4
+    # Host RAM (GiB) to leave for other processes; the host budget is computed
+    # live as MemAvailable - ram_reserve_gb (core/hostmem.py).
+    ram_reserve_gb: float = 4.0
+    # A measured request that reads more than this many GiB from storage marks
+    # its arm or bench row `streaming` (weights paged in from the SSD).
+    stream_gb: float = 3.0
 
 
 @dataclass(frozen=True)
@@ -115,6 +121,13 @@ def _require_float(path: Path, key: str, value: Any) -> float:
             f"{path}: '{key}' must be a number, got {type(value).__name__}"
         )
     return float(value)
+
+
+def _require_positive(path: Path, key: str, value: Any) -> float:
+    n = _require_float(path, key, value)
+    if n <= 0:
+        raise ConfigError(f"{path}: '{key}' must be a positive number, got {n}")
+    return n
 
 
 def load_model(path: Path) -> ModelConfig:
@@ -296,4 +309,7 @@ def load_global(path: Path) -> GlobalConfig:
         if n < 1:
             raise ConfigError(f"{path}: 'slots' must be at least 1, got {n}")
         kwargs["slots"] = n
+    for key in ("ram_reserve_gb", "stream_gb"):
+        if key in data:
+            kwargs[key] = _require_positive(path, key, data[key])
     return GlobalConfig(**kwargs)

@@ -376,6 +376,8 @@ def run(args: argparse.Namespace) -> int:
             args.repo_root / "results", model.id, f"sweep-{args.sweep_kind}",
             {**meta, "settings": base, "arms": sw.arm_dicts(results)},
             model_files=model_files(ctx, main_gguf),
-            evidence_fn=lambda: results_store.evidence(budget.gpu))
+            evidence_fn=lambda: results_store.evidence(
+                budget.gpu, global_cfg=global_cfg, meminfo=budget.meminfo,
+                host_gib=budget.host_gib))
         print(f"\nsaved {path.relative_to(args.repo_root)}")
     return 0

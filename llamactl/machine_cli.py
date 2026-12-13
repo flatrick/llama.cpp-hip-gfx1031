@@ -10,7 +10,7 @@ from llamactl.core.machine import TOOLS, gpu_processes, rocm_version, tool_info
 
 
 def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
-    p = sub.add_parser("machine", help="GPU memory now, other VRAM users, budget, llama.cpp tools")
+    p = sub.add_parser("machine", help="GPU memory and RAM now, other VRAM users, budgets, llama.cpp tools")
     add_budget_args(p)
     p.set_defaults(repo_root=repo_root, func=run)
 
@@ -27,6 +27,11 @@ def run(args: argparse.Namespace) -> int:
               f"{gpu.vram_used_gib:.2f} used · {gpu.vram_free_gib:.2f} free · "
               f"GTT {gpu.gtt_used_gib:.2f} GiB used")
     print(budget.describe())
+    m = budget.meminfo
+    if m:
+        print(f"RAM: {m.total_gib:.2f} GiB total · MemAvailable {m.available_gib:.2f} GiB · "
+              f"swap {m.swap_total_kib / 1024 / 1024:.2f} GiB")
+    print(budget.describe_host())
 
     procs = gpu_processes()
     print("\nVRAM held by processes you can inspect:")

@@ -51,3 +51,19 @@ def test_tool_info_parses_version(tmp_path: Path) -> None:
 
 def test_tool_info_missing() -> None:
     assert mc.tool_info("definitely-not-a-tool-xyz").path is None
+
+
+def test_machine_prints_ram_and_host_budget(monkeypatch, tmp_path: Path, capsys) -> None:
+    import argparse
+    from llamactl import cli_common, machine_cli
+    from llamactl.core.hostmem import MemInfo
+    monkeypatch.setattr(cli_common, "read_gpu_mem", lambda: mc.GpuMem(1.0, 12.0, 0.0, "card1"))
+    monkeypatch.setattr(cli_common, "read_meminfo",
+                        lambda root="/proc": MemInfo(32 * 1024 * 1024, 25 * 1024 * 1024, 0))
+    monkeypatch.setattr(machine_cli, "gpu_processes", lambda: [])
+    monkeypatch.setattr(machine_cli, "tool_info", lambda name: mc.ToolInfo(name, None))
+    args = argparse.Namespace(repo_root=tmp_path, reserve=None, budget=None, ram_budget=None)
+    assert machine_cli.run(args) == 0
+    out = capsys.readouterr().out
+    assert "RAM: 32.00 GiB total · MemAvailable 25.00 GiB" in out
+    assert "reserve 4.00 → budget 21.00 GiB resident" in out
