@@ -39,7 +39,14 @@ from typing import Any
 
 from llamactl.core import sweep as sw
 from llamactl.core.filler import AnyFiller, CodeFiller, take
-from llamactl.core.hostmem import GIB, HostAbsent, HostEvidence, HostMonitor, request_reads
+from llamactl.core.hostmem import (
+    GIB,
+    HostAbsent,
+    HostEvidence,
+    HostMonitor,
+    request_reads,
+    weights_probe,
+)
 from llamactl.core.lifecycle import ServerInfo, ServerState, log_tail
 from llamactl.core.serverapi import (
     REQUEST_ERRORS,
@@ -155,6 +162,7 @@ class ServerBenchOptions:
     request_timeout_s: float = 3600.0
     stream_gib: float = 3.0              # a measure request reading more is `streaming`
     page_files: tuple[Path, ...] = ()    # model, shards, draft: cached bytes before launch
+    weight_files: tuple[Path, ...] = ()  # main GGUF, draft (not shards): the streaming rule
     cold: bool = False                   # drop page_files from the page cache before launch
 
     @property
@@ -336,8 +344,9 @@ def measure_depth(env: sw.SweepEnv, info: ServerInfo, port: int, opts: ServerBen
                 monitor.mark()
             t = _complete(env, port, prompt, opts.n_gen, opts, cache=depth > 0 or rep == 0)
             if monitor is not None:
-                got = monitor.since_mark().read_bytes
-                row.read_bytes = max(got, row.read_bytes or 0)
+                got = monitor.since_mark()
+                row.read_bytes = max(got.read_bytes, row.read_bytes or 0)
+                row.streaming = row.streaming or got.streams(opts.stream_gib * GIB)
             if t is None:
                 row.error = "response has no timings"
                 break
@@ -370,8 +379,6 @@ def measure_depth(env: sw.SweepEnv, info: ServerInfo, port: int, opts: ServerBen
         row.gtt_gib = snap.by_field.get("drm-memory-gtt", 0) / sw.GIB_KIB
     if monitor is not None:
         row.resident_gib = monitor.resident_gib_now()
-        row.streaming = (row.read_bytes is not None
-                         and row.read_bytes > opts.stream_gib * GIB)
 
 
 def _tag(row_settings: dict[str, Any]) -> dict[str, Any]:
@@ -405,6 +412,7 @@ def run_variant(env: sw.SweepEnv, base: dict[str, Any], variant: Variant, port: 
     try:
         try:
             monitor = env.host(info)
+            monitor.weights = weights_probe(opts.weight_files, env.cached)
             vr.host = HostEvidence()
         except HostAbsent as exc:
             vr.host_absent = str(exc)
@@ -415,6 +423,8 @@ def run_variant(env: sw.SweepEnv, base: dict[str, Any], variant: Variant, port: 
         vr.load_s = env.clock() - t0
         if monitor is not None and vr.host is not None:
             vr.host.load = request_reads(monitor.counters())
+            monitor.weights_needed = sw.weights_needed_bytes(
+                sw.parse_load_log(env.logs(info)), opts.page_files, opts.weight_files)
         vr.granted_ctx = granted_ctx(env.http, port)
         if opts.depths:
             depths = sorted(set(opts.depths))

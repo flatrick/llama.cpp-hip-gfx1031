@@ -69,7 +69,18 @@ Two verdicts follow from them, checked after `over` and before `tight`:
 - `ram-over`: `RAM` is above the host budget (`MemAvailable − ram_reserve_gb`,
   or `--ram-budget`).
 - `streaming`: `rd GB` is above `stream_gb` (`configs/llamactl.toml`, default
-  3.0 GiB). On `qwen4-35b-a3b-ple` (b13111, `n_cpu_moe 35`, `load_mode = "mmap"`,
+  3.0 GiB) **and** the model's CPU-side weights were not fully cached during
+  that request. Reads alone don't decide: with an engram and `lazy_mode`, every
+  request reads shard rows by design, more for longer prompts (a cold
+  103k-token fill read 5.9–6.2 GB with free RAM while the main GGUF stayed
+  cached). So `fincore` reads the cached bytes of the main GGUF and
+  `model_draft` at the start and end of each measured request, and compares them
+  with the `CPU_Mapped` weights of the load log minus the shards (0.5 GiB
+  tolerance). The GPU-side part of the file is read once at load and may leave
+  the cache at no cost. The row note shows `weights cached X of Y GB`. Evidence:
+  `results/qwen4-35b-a3b-ple/20261213-task10.2-attribution-samples.txt` and
+  `20261213-pressure-samples.txt` (5 s samples of per-file cache and reads).
+  On `qwen4-35b-a3b-ple` (b13111, `n_cpu_moe 35`, `load_mode = "mmap"`,
   cold page cache, 3 runs each), an 8k-token request read 0.4–0.6 GB with free
   RAM, 6.3–7.9 GB under a 16 GiB cap and 10.8–12.3 GB under an 8 GiB cap.
   Regenerate with `python docs/probes/stream_summary.py qwen4-35b-a3b-ple`

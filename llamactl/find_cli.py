@@ -32,6 +32,7 @@ from llamactl.cli_common import (
     local_model,
     model_files,
     page_files,
+    weight_files,
     make_projector,
 )
 from llamactl.core import bench as bn
@@ -215,7 +216,8 @@ def run(args: argparse.Namespace) -> int:
                            host_budget_gib=budget.host_gib,
                            stream_gib=ctx.global_cfg.stream_gb,
                            allow_streaming=args.allow_streaming, cold=args.cold,
-                           page_files=page_files(ctx, facts.path))
+                           page_files=page_files(ctx, facts.path),
+                           weight_files=weight_files(ctx, facts.path))
     if args.fill:
         opts.fill_text = load_filler(args.repo_root).text
     measured: list[sw.ArmResult] = []
@@ -274,7 +276,7 @@ def run(args: argparse.Namespace) -> int:
     payload["bench_engine"] = engine
     if not args.no_bench and engine == "server":
         _server_speed(args, env, wset, ctx.global_cfg.port, payload, ctx.global_cfg.stream_gb,
-                      opts.page_files)
+                      opts.page_files, opts.weight_files)
     elif not args.no_bench and exe and mode == "native":
         depths = args.depths or default_depths(wset, 512, 128, facts.ctx_train)
         argv = bn.bench_argv(wset, depths=depths, n_prompt=512, n_gen=128, reps=2,
@@ -325,12 +327,13 @@ def run(args: argparse.Namespace) -> int:
 
 def _server_speed(args: argparse.Namespace, env: sw.SweepEnv, wset: dict[str, Any], port: int,
                   payload: dict[str, Any], stream_gib: float = 3.0,
-                  files: tuple[Path, ...] = ()) -> None:
+                  files: tuple[Path, ...] = (),
+                  weights: tuple[Path, ...] = ()) -> None:
     """Step 3 for speculative-decoding winners: the bench server engine (greedy,
     one rep), so the speed includes MTP and its acceptance."""
     opts = sb.ServerBenchOptions(depths=args.depths, load_timeout_s=args.load_timeout,
                                  stream_gib=stream_gib, cold=bool(getattr(args, "cold", False)),
-                                 page_files=files)
+                                 page_files=files, weight_files=weights)
     print(f"\n3. speed (llama-server; {server_header(opts.samplers, opts.effective_reps)}):")
     try:
         book = load_filler(args.repo_root)

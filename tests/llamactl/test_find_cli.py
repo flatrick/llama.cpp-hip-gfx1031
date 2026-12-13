@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -300,20 +301,30 @@ from tests.llamactl.test_sweep import HGIB, HostReader  # noqa: E402
 class HostServer(Server):
     """Scoped launches: resident memory and per-request reads from a fake cgroup."""
 
-    def __init__(self, resident_gib: float, speed_reads: int = 0) -> None:
+    def __init__(self, resident_gib: float, speed_reads: int = 0,
+                 weights_cached: bool = False) -> None:
         super().__init__()
         self.reader = HostReader(resident=int(resident_gib * HGIB))
         self.speed_reads = speed_reads
+        self.weights_cached = weights_cached
 
     def env(self) -> sw.SweepEnv:
         e = super().env()
         e.host = lambda info: hm.HostMonitor(self.reader, start_thread=False)
+        # the weight file (made 2 GiB sparse by _big_weights): fully cached or not at all
+        e.cached = lambda paths: {str(f): (f.stat().st_size if self.weights_cached else 0)
+                                  for f in paths}
         return e
 
     def http(self, url: str, payload: Any, timeout: float) -> Any:
         if url.endswith("/chat/completions"):
             self.reader.add(self.speed_reads)
         return super().http(url, payload, timeout)
+
+
+def _big_weights(tmp_path: Path) -> None:
+    """The fake GGUF as a 2 GiB sparse file, so a missing cache is above the tolerance."""
+    os.truncate(tmp_path / "m.gguf", 2 * HGIB)
 
 
 def test_find_pinned_weights_do_not_fit(monkeypatch, tmp_path, capsys) -> None:
@@ -334,6 +345,7 @@ def test_find_pinned_weights_do_not_fit(monkeypatch, tmp_path, capsys) -> None:
 def test_find_streaming_stops_without_the_flag(monkeypatch, tmp_path, capsys) -> None:
     server = HostServer(resident_gib=1.6, speed_reads=7 * HGIB)
     _setup(monkeypatch, tmp_path, 8.7, server=server, host_gib=20.0)
+    _big_weights(tmp_path)
     assert find_cli.run(_args(tmp_path, no_bench=True)) == 1
     out = capsys.readouterr().out
     assert "stopped at 31: streaming" in out and "--allow-streaming" in out
@@ -344,9 +356,21 @@ def test_find_streaming_allowed(monkeypatch, tmp_path, capsys) -> None:
     """Scenario: Streaming allowed (n=30 is over VRAM; n=31, the only fit, streams)."""
     server = HostServer(resident_gib=1.6, speed_reads=7 * HGIB)
     _setup(monkeypatch, tmp_path, 8.7, server=server, host_gib=20.0)
+    _big_weights(tmp_path)
     assert find_cli.run(_args(tmp_path, no_bench=True, allow_streaming=True)) == 0
     out = capsys.readouterr().out
     assert "n_cpu_moe = 31" in out and "it streams" in out
     [saved] = (tmp_path / "results" / "m").glob("*-find.json")
     doc = json.loads(saved.read_text())
     assert doc["winner"]["n_cpu_moe"] == 31 and doc["allow_streaming"] is True
+
+
+def test_find_shard_reads_with_cached_weights_are_ok(monkeypatch, tmp_path, capsys) -> None:
+    """7 GB read per request, but the weight file stays fully cached (the reads are
+    shard rows, as in the task 10.2 run): not `streaming`, the arm wins."""
+    server = HostServer(resident_gib=1.6, speed_reads=7 * HGIB, weights_cached=True)
+    _setup(monkeypatch, tmp_path, 8.7, server=server, host_gib=20.0)
+    _big_weights(tmp_path)
+    assert find_cli.run(_args(tmp_path, no_bench=True)) == 0
+    out = capsys.readouterr().out
+    assert "n_cpu_moe = 31" in out and "streams" not in out

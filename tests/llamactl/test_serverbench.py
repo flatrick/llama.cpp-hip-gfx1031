@@ -451,3 +451,21 @@ def test_bench_without_host_evidence_records_why() -> None:
                               sb.ServerBenchOptions(depths=[0]), FILLER, log=lambda m: None)
     assert res.variants[0].host is None and res.variants[0].host_absent == "no host monitor"
     assert res.rows[0].read_bytes is None and not res.rows[0].streaming
+
+
+
+def test_deep_shard_reads_with_cached_weights_are_not_streaming(tmp_path) -> None:
+    """7.9 GB read at depth 32768, but the weight file stays fully cached."""
+    import os
+    w = tmp_path / "m.gguf"
+    w.write_bytes(b"GGUF")
+    os.truncate(w, 2 * HGIB)
+    srv = CappedServer({0: 300_000_000, 32768: 7_900_000_000})
+    env = srv.env()
+    env.cached = lambda paths: {str(p): p.stat().st_size for p in paths}
+    res = sb.run_server_bench(env, {"n_cpu_moe": 35}, sb.variants(), 8080,
+                              sb.ServerBenchOptions(depths=[0, 32768], stream_gib=3.0,
+                                                    weight_files=(w,)),
+                              FILLER, log=lambda m: None)
+    deep = res.rows[1]
+    assert deep.read_bytes == 7_900_000_000 and not deep.streaming

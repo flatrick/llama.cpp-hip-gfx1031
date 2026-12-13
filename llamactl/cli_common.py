@@ -211,6 +211,14 @@ def page_files(ctx: ModelContext, main: Path | None = None) -> tuple[Path, ...]:
     return tuple(Path(f) for f in files if Path(f).is_file())
 
 
+def weight_files(ctx: ModelContext, main: Path | None = None) -> tuple[Path, ...]:
+    """The page files without the shards: the main GGUF and `model_draft`. If
+    these are not fully cached during a request that reads more than stream_gb,
+    the weights stream (shard rows are read on demand by design)."""
+    shards = {str(p) for p in ctx.model.shards}
+    return tuple(p for p in page_files(ctx, main) if str(p) not in shards)
+
+
 def add_cold_arg(p: argparse.ArgumentParser) -> None:
     p.add_argument("--cold", action="store_true",
                    help="drop the model file, shards and model_draft from the page cache "
