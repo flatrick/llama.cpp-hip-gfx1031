@@ -34,10 +34,12 @@ import bisect
 import statistics
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from llamactl.core import sweep as sw
 from llamactl.core.filler import AnyFiller, CodeFiller, take
+from llamactl.core.hostmem import GIB, HostAbsent, HostEvidence, HostMonitor, request_reads
 from llamactl.core.lifecycle import ServerInfo, ServerState, log_tail
 from llamactl.core.serverapi import (
     REQUEST_ERRORS,
@@ -151,6 +153,13 @@ class ServerBenchOptions:
     load_timeout_s: float = 900.0
     poll_s: float = 1.0
     request_timeout_s: float = 3600.0
+    stream_gib: float = 3.0              # a measure request reading more is `streaming`
+    page_files: tuple[Path, ...] = ()    # model, shards, draft: cached bytes before launch
+    cold: bool = False                   # drop page_files from the page cache before launch
+
+    @property
+    def page_cache(self) -> str:
+        return "cold" if self.cold else "warm"
 
     @property
     def effective_reps(self) -> int:
@@ -185,6 +194,11 @@ class DepthRow:
     source: str | None = None        # code filler: source of the last prompt token
     language: str | None = None
     draft_max: int | None = None     # --draft value of the variant (0 = no MTP)
+    # host evidence (scoped native launch): resident RAM after the measure request,
+    # and the most bytes one measure request read from storage
+    resident_gib: float | None = None
+    read_bytes: int | None = None
+    streaming: bool = False
 
     @property
     def acceptance(self) -> float | None:
@@ -203,6 +217,8 @@ class DepthRow:
             out.append("cache miss")
         if self.filler_wrapped:
             out.append("filler_wrapped")
+        if self.streaming:
+            out.append("streaming")
         if self.error:
             out.append("error")
         return out
@@ -217,6 +233,9 @@ class VariantResult:
     load_s: float | None = None
     rows: list[DepthRow] = field(default_factory=list)
     error: str | None = None
+    host: HostEvidence | None = None     # the launch's cgroup evidence, or
+    host_absent: str | None = None       # why there is none
+    page_cache_before: dict[str, int | None] = field(default_factory=dict)
 
 
 @dataclass
@@ -297,9 +316,12 @@ def _mean_sd(xs: list[float]) -> tuple[float | None, float | None]:
 
 
 def measure_depth(env: sw.SweepEnv, info: ServerInfo, port: int, opts: ServerBenchOptions,
-                  tokens: Sequence[int], depth: int, row: DepthRow) -> None:
+                  tokens: Sequence[int], depth: int, row: DepthRow,
+                  monitor: HostMonitor | None = None) -> None:
     """Warm + measure `reps` times at `depth`, then snapshot VRAM/GTT. Request
-    failures land in row.error."""
+    failures land in row.error. With a host monitor, each measure request's
+    storage reads are a delta of their own (the warm-up request is excluded);
+    the row keeps the largest."""
     n = opts.n_prompt
     prompt, row.filler_wrapped = take(tokens, depth + n)
     pps: list[float] = []
@@ -310,7 +332,12 @@ def measure_depth(env: sw.SweepEnv, info: ServerInfo, port: int, opts: ServerBen
             if depth > 0:
                 _complete(env, port, prompt[:depth], 1, opts)
             # depth 0 holds nothing worth caching; a repeat must not reuse the last prompt
+            if monitor is not None:
+                monitor.mark()
             t = _complete(env, port, prompt, opts.n_gen, opts, cache=depth > 0 or rep == 0)
+            if monitor is not None:
+                got = monitor.since_mark().read_bytes
+                row.read_bytes = max(got, row.read_bytes or 0)
             if t is None:
                 row.error = "response has no timings"
                 break
@@ -341,6 +368,10 @@ def measure_depth(env: sw.SweepEnv, info: ServerInfo, port: int, opts: ServerBen
     if snap is not None:
         row.vram_gib = snap.by_field.get("drm-memory-vram", 0) / sw.GIB_KIB
         row.gtt_gib = snap.by_field.get("drm-memory-gtt", 0) / sw.GIB_KIB
+    if monitor is not None:
+        row.resident_gib = monitor.resident_gib_now()
+        row.streaming = (row.read_bytes is not None
+                         and row.read_bytes > opts.stream_gib * GIB)
 
 
 def _tag(row_settings: dict[str, Any]) -> dict[str, Any]:
@@ -359,18 +390,31 @@ def run_variant(env: sw.SweepEnv, base: dict[str, Any], variant: Variant, port: 
     settings = variant_settings(base, variant)
     vr = VariantResult(variant.label, settings)
     result.variants.append(vr)
+    try:
+        vr.page_cache_before = sw.prepare_page_cache(env, opts.page_files, opts.cold)
+    except OSError as exc:
+        vr.error = f"page-cache drop failed: {exc}"
+        return vr
     t0 = env.clock()
     try:
         info = env.launch(settings)
     except Exception as exc:  # launch command itself failed
         vr.error = f"launch failed: {exc}"
         return vr
+    monitor: HostMonitor | None = None
     try:
+        try:
+            monitor = env.host(info)
+            vr.host = HostEvidence()
+        except HostAbsent as exc:
+            vr.host_absent = str(exc)
         err = _wait_ready(env, info, port, t0, opts)
         if err:
             vr.error = err
             return vr
         vr.load_s = env.clock() - t0
+        if monitor is not None and vr.host is not None:
+            vr.host.load = request_reads(monitor.counters())
         vr.granted_ctx = granted_ctx(env.http, port)
         if opts.depths:
             depths = sorted(set(opts.depths))
@@ -403,7 +447,7 @@ def run_variant(env: sw.SweepEnv, base: dict[str, Any], variant: Variant, port: 
                 vr.rows.append(row)
                 on_row(row)
                 continue
-            measure_depth(env, info, port, opts, tokens, depth, row)
+            measure_depth(env, info, port, opts, tokens, depth, row, monitor)
             if isinstance(filler, CodeFiller):
                 part = filler.parts[part_at(ends, depth + opts.n_prompt - 1)]
                 row.source, row.language = part.name, part.language
@@ -418,6 +462,8 @@ def run_variant(env: sw.SweepEnv, base: dict[str, Any], variant: Variant, port: 
                 break
         return vr
     finally:
+        if monitor is not None and vr.host is not None:
+            sw.finish_host(monitor, vr.host)
         env.stop(info)
 
 

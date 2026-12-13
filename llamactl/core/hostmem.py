@@ -334,6 +334,17 @@ class HostMonitor:
             if events:
                 self.events = events
 
+    def resident_gib_now(self) -> float | None:
+        """The cgroup's anon + shmem right now (GiB), also counted as a sample."""
+        st = self.reader.memory_stat()
+        if not st:
+            return None
+        res = st.get("anon", 0) + st.get("shmem", 0)
+        with self._lock:
+            self.resident_max = max(res, self.resident_max or 0)
+            self.file_max = max(st.get("file", 0), self.file_max or 0)
+        return res / GIB
+
     def counters(self) -> Counters:
         """Totals since the server started (a fresh process and a fresh cgroup)."""
         c = self.reader.counters()

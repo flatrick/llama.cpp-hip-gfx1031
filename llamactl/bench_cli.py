@@ -32,7 +32,10 @@ from llamactl.cli_common import (
     load_model_context,
     local_model,
     model_files,
+    page_files,
+    add_cold_arg,
 )
+from llamactl.core.hostmem import cached_bytes, drop_page_cache
 from llamactl.core import bench as bn
 from llamactl.core import results
 from llamactl.core import serverbench as sb
@@ -49,6 +52,7 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
     p = sub.add_parser("bench", help="prefill/generation tok/s at context depths "
                                      "(llama-bench, or llama-server for MTP)")
     add_model_args(p)
+    add_cold_arg(p)
     p.add_argument("--engine", choices=bn.ENGINES, default="auto",
                    help="auto (default): server when the settings use speculative decoding "
                         "(spec_type, model_draft) or the config sets shard (llama-bench has "
@@ -112,7 +116,7 @@ def summary(rows: list[bn.BenchRow]) -> list[str]:
 # ── server engine output ──────────────────────────────────────────────────────
 
 SERVER_HEADER = (f"{'n_cpu_moe':>10}{'KV':>7}{'depth':>8}{'pp t/s':>12}{'tg t/s':>12}"
-                 f"{'accept':>14}{'VRAM':>7}{'GTT':>6}  flags")
+                 f"{'accept':>14}{'VRAM':>7}{'GTT':>6}{'RAM':>6}{'rd GB':>7}  flags")
 
 
 def server_header(samplers: str, reps: int) -> str:
@@ -132,6 +136,8 @@ def format_server_row(r: sb.DepthRow) -> str:
            else "-")
     vram = "-" if r.vram_gib is None else f"{r.vram_gib:.2f}"
     gtt = "-" if r.gtt_gib is None else f"{r.gtt_gib:.2f}"
+    ram = "-" if r.resident_gib is None else f"{r.resident_gib:.1f}"
+    read = "-" if r.read_bytes is None else f"{r.read_bytes / 1e9:.2f}"
     notes = list(r.flags)
     if r.draft_max is not None:
         notes.append(f"draft={r.draft_max}")
@@ -139,7 +145,7 @@ def format_server_row(r: sb.DepthRow) -> str:
         notes.append(f"{r.language}: {r.source}")
     line = (f"{r.n_cpu_moe if r.n_cpu_moe is not None else '-':>10}{kv:>7}{r.depth:>8}"
             f"{_tps(r.pp_tps, r.pp_stddev, r.reps):>12}{_tps(r.tg_tps, r.tg_stddev, r.reps):>12}"
-            f"{acc:>14}{vram:>7}{gtt:>6}  {', '.join(notes)}").rstrip()
+            f"{acc:>14}{vram:>7}{gtt:>6}{ram:>6}{read:>7}  {', '.join(notes)}").rstrip()
     if r.error:
         line += f"\n{'':>10}| {r.error}"
     return line
@@ -152,6 +158,11 @@ def server_summary(res: sb.ServerBenchResult, samplers: str, reps: int) -> list[
     for v in res.variants:
         if v.error and not v.rows:
             out.append(f"{v.label}: {v.error}")
+        if v.host_absent:
+            out.append(f"{v.label}: no host evidence ({v.host_absent})")
+        elif v.host is not None and v.host.load is not None:
+            out.append(f"{v.label}: host load read {v.host.load.read_bytes / 1e9:.1f} GB, "
+                       f"resident peak {v.host.resident_gib or 0:.1f} GiB")
     return out
 
 
@@ -166,7 +177,10 @@ def server_payload(res: sb.ServerBenchResult, samplers: str, reps: int) -> dict[
     return {
         "engine": "server", "samplers": samplers, "reps": reps, "rows": rows,
         "variants": [{"label": v.label, "settings": v.settings, "granted_ctx": v.granted_ctx,
-                      "depths": v.depths, "load_s": v.load_s, "error": v.error}
+                      "depths": v.depths, "load_s": v.load_s, "error": v.error,
+                      "host": asdict(v.host) if v.host is not None else None,
+                      "host_absent": v.host_absent,
+                      "page_cache_before": v.page_cache_before}
                      for v in res.variants],
         "filler": {"kind": res.filler_kind, "sha256": res.filler_sha256,
                    "mismatches": list(res.filler_mismatches), "tokens": res.filler_tokens},
@@ -174,10 +188,11 @@ def server_payload(res: sb.ServerBenchResult, samplers: str, reps: int) -> dict[
     }
 
 
-def server_options(args: argparse.Namespace, depths: list[int] | None) -> sb.ServerBenchOptions:
+def server_options(args: argparse.Namespace, depths: list[int] | None,
+                   stream_gib: float = 3.0) -> sb.ServerBenchOptions:
     return sb.ServerBenchOptions(n_prompt=args.prompt_tokens, n_gen=args.gen_tokens,
                                  depths=depths, samplers=args.samplers, reps=args.reps,
-                                 load_timeout_s=args.load_timeout)
+                                 load_timeout_s=args.load_timeout, stream_gib=stream_gib)
 
 
 def _server_binary(args: argparse.Namespace) -> tuple[str, str | None, str | None]:
@@ -204,12 +219,14 @@ def _run_server(args: argparse.Namespace, ctx: ModelContext, facts: ModelFacts) 
                           binary=binary)
     except sw.SweepError as exc:
         raise CliError(str(exc)) from exc
-    opts = server_options(args, args.depths)
+    opts = server_options(args, args.depths, ctx.global_cfg.stream_gb)
+    opts.cold = bool(getattr(args, "cold", False))
+    opts.page_files = page_files(ctx, facts.path)
     reps = opts.effective_reps
     gpu = read_gpu_mem()
     print(f"{ctx.model.id} · {facts.name} · {ctx.backend}/{mode} · llama-server "
           f"{binary or 'from PATH'}")
-    print(server_header(args.samplers, reps))
+    print(server_header(args.samplers, reps) + f" · page cache {opts.page_cache}")
     if gpu:
         print(f"GPU VRAM in use before: {gpu.vram_used_gib:.2f}/{gpu.vram_total_gib:.2f} GiB")
     print(f"{text_filler.kind} filler sha256 {text_filler.sha256[:16]}…"
@@ -234,6 +251,7 @@ def _run_server(args: argparse.Namespace, ctx: ModelContext, facts: ModelFacts) 
     if not args.no_save and res.variants:
         path = results.save(args.repo_root / "results", ctx.model.id, "bench", {
             "backend": ctx.backend, "mode": mode, "settings": s,
+            "page_cache": opts.page_cache,
             **server_payload(res, args.samplers, reps),
         }, model_files=model_files(ctx, facts.path), evidence_fn=lambda: results.evidence(
             gpu, global_cfg=ctx.global_cfg))
@@ -282,6 +300,14 @@ def _run_llama_bench(args: argparse.Namespace, ctx: ModelContext, facts: ModelFa
           "Deep tests prefill to the depth first and take a while.\n")
     print(f"{'n_cpu_moe':>10}{'KV':>7}{'test':>6}{'depth':>8}{'t/s':>10}{'±':>7}")
 
+    cold = bool(getattr(args, "cold", False))
+    files = page_files(ctx, facts.path)
+    try:
+        if cold:
+            drop_page_cache(files)
+    except OSError as exc:
+        raise CliError(f"page-cache drop failed: {exc}") from exc
+    cache_before = cached_bytes(files)
     rows: list[bn.BenchRow] = []
     try:
         for r in bn.run_bench(exe, str(facts.path), argv, backend=ctx.backend):
@@ -299,6 +325,7 @@ def _run_llama_bench(args: argparse.Namespace, ctx: ModelContext, facts: ModelFa
         path = results.save(args.repo_root / "results", ctx.model.id, "bench", {
             "engine": "llama-bench", "backend": ctx.backend, "settings": s, "argv": argv,
             "rows": rows, "not_benched": bn.not_benched(s),
+            "page_cache": "cold" if cold else "warm", "page_cache_before": cache_before,
         }, model_files=model_files(ctx, facts.path), evidence_fn=lambda: results.evidence(
             gpu, global_cfg=ctx.global_cfg))
         print(f"\nsaved {path.relative_to(args.repo_root)}")
