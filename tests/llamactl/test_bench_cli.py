@@ -74,6 +74,8 @@ def test_bench_runs_summarises_and_saves(monkeypatch, tmp_path, capsys) -> None:
     doc = json.loads(saved[0].read_text())
     assert len(doc["rows"]) == 4 and doc["rows"][0]["test"] == "pp"
     assert doc["engine"] == "llama-bench"
+    # the file local_model found (not on disk in this test, so no size)
+    assert doc["model_files"] == [{"path": str(tmp_path / "m.gguf"), "bytes": None}]
 
 
 def test_default_depths_cap_below_ctx() -> None:
@@ -136,6 +138,7 @@ def test_mtp_model_defaults_to_server_engine(monkeypatch, tmp_path, capsys) -> N
     assert "73/107 68%" in out                          # acceptance column
     doc = json.loads(next((tmp_path / "results" / "m").glob("*-bench.json")).read_text())
     assert doc["engine"] == "server" and doc["samplers"] == "greedy" and doc["reps"] == 1
+    assert doc["model_files"] == [{"path": str(tmp_path / "m.gguf"), "bytes": None}]
     assert [r["depth"] for r in doc["rows"]] == [0, 16384]
     assert doc["rows"][1]["prompt_n"] == 512 and doc["rows"][1]["cache_n"] == 16384
     assert doc["rows"][1]["acceptance"] == pytest.approx(73 / 107)

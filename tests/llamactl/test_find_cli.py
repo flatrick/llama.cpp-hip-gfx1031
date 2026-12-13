@@ -258,6 +258,8 @@ def test_find_engram_winner_is_timed_through_the_server(monkeypatch, tmp_path) -
     find_cli.run(_args(tmp_path, depths=[0]))
     doc = json.loads(next((tmp_path / "results" / "m").glob("*-find.json")).read_text())
     assert doc["bench_engine"] == "server" and called == []
+    assert doc["model_files"] == [{"path": str(tmp_path / "m.gguf"), "bytes": 4},
+                                  {"path": str(tmp_path / "ple.gguf_file"), "bytes": 4}]
 
 
 # A tuned key fixed at the top level: refuse before any launch, write nothing.
