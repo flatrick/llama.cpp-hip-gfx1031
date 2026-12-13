@@ -26,7 +26,7 @@ Each group is one commit. Every task ends with `python -m pytest -q` and
 
 ## 5. Bench engine (`core/bench.py`, `bench_cli.py`)
 
-- [ ] 5.1 `--engine auto` picks `server` when `model.shards` is set. `--engine llama-bench` with shards raises a `CliError` naming `--shard` before launch (design D6). Update the `--engine` help text. Verify the scenarios "Engram model defaults to the server engine" and "llama-bench refused for an engram model" in `test_bench_cli.py`, and check that the existing engine scenarios still pass. Then run `python -m pytest -q` and `pyright`.
+- [x] 5.1 `--engine auto` picks `server` when `model.shards` is set. `--engine llama-bench` with shards raises a `CliError` naming `--shard` before launch (design D6). Update the `--engine` help text. Verify the scenarios "Engram model defaults to the server engine" and "llama-bench refused for an engram model" in `test_bench_cli.py`, and check that the existing engine scenarios still pass. Then run `python -m pytest -q` and `pyright`.
 
 ## 6. Results evidence (`core/results.py`, every save site)
 

@@ -25,8 +25,9 @@ def _row(test: str, depth: int, ncmoe: int, tps: float) -> bn.BenchRow:
 
 
 def _setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, settings: dict[str, Any],
-           captured: dict[str, Any]) -> None:
-    model = ModelConfig(id="m", name="M", fixed={"hf": "o/r:Q"}, settings=settings, backends={},
+           captured: dict[str, Any], fixed: dict[str, Any] | None = None) -> None:
+    model = ModelConfig(id="m", name="M", fixed=fixed or {"hf": "o/r:Q"}, settings=settings,
+                        backends={},
                         presets={}, images={}, path=tmp_path / "m.toml")
     facts = ModelFacts(tmp_path / "m.gguf", "x", "M", 41, 262144, 256, 8, 1, 4, 1)
     monkeypatch.setattr(bench_cli, "load_model_context",
@@ -118,6 +119,7 @@ def test_select_engine() -> None:
     assert bn.select_engine({}) == "llama-bench"
     assert bn.select_engine({"spec_type": "draft-mtp"}, "llama-bench") == "llama-bench"
     assert bn.select_engine({}, "server") == "server"
+    assert bn.select_engine({}, shards=True) == "server"
 
 
 def test_mtp_model_defaults_to_server_engine(monkeypatch, tmp_path, capsys) -> None:
@@ -251,3 +253,24 @@ def test_draft_on_model_without_speculation_fails_before_launch(monkeypatch, tmp
     with pytest.raises(bench_cli.CliError, match=r"--draft.*spec_type"):
         bench_cli.run(_args(tmp_path, engine="server", draft=[2]))
     assert fake.launched == []
+
+
+ENGRAM = {"model": "/m/a.gguf", "shard": "/e/ple.gguf_file"}
+
+
+def test_engram_model_defaults_to_server_engine(monkeypatch, tmp_path, capsys) -> None:
+    captured: dict[str, Any] = {}
+    _setup(monkeypatch, tmp_path, {"ctx_size": 32768}, captured, fixed=ENGRAM)
+    chosen: list[str] = []
+    monkeypatch.setattr(bench_cli, "_run_server", lambda a, c, f: chosen.append("server") or 0)
+    assert bench_cli.run(_args(tmp_path)) == 0
+    assert chosen == ["server"] and "argv" not in captured
+
+
+def test_llama_bench_refused_for_an_engram_model(monkeypatch, tmp_path) -> None:
+    captured: dict[str, Any] = {}
+    _setup(monkeypatch, tmp_path, {"ctx_size": 32768}, captured, fixed=ENGRAM)
+    monkeypatch.setattr(bench_cli, "local_model", lambda c: pytest.fail("got past the check"))
+    with pytest.raises(bench_cli.CliError, match="--shard"):
+        bench_cli.run(_args(tmp_path, engine="llama-bench"))
+    assert "argv" not in captured

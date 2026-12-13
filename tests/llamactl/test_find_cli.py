@@ -244,3 +244,17 @@ def test_write_preset_equal_backend_value_is_no_conflict(tmp_path) -> None:
                                   {"parallel": 4, "cache_type_k": "q8_0"})
     assert lines == ["[presets.agents-4] parallel = 4", '[presets.agents-4] cache_type_k = "q8_0"']
     assert "# keep this comment" in p.read_text()
+
+
+def test_find_engram_winner_is_timed_through_the_server(monkeypatch, tmp_path) -> None:
+    (tmp_path / "a.gguf").write_bytes(b"GGUF")
+    (tmp_path / "ple.gguf_file").write_bytes(b"GGUF")
+    toml = MODEL_TOML.replace('hf = "o/r:Q"',
+                              f'model = "{tmp_path}/a.gguf"\nshard = "{tmp_path}/ple.gguf_file"')
+    assert toml != MODEL_TOML
+    _setup(monkeypatch, tmp_path, 8.7, toml=toml)
+    called: list[str] = []
+    monkeypatch.setattr(find_cli.bn, "run_bench", lambda *a, **k: called.append("llama-bench"))
+    find_cli.run(_args(tmp_path, depths=[0]))
+    doc = json.loads(next((tmp_path / "results" / "m").glob("*-find.json")).read_text())
+    assert doc["bench_engine"] == "server" and called == []

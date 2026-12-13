@@ -6,7 +6,8 @@
    measures `ok` (optionally after `--fill`).
 3. bench: speed of the winner at context depths, with the engine its settings
    call for (`bench --engine auto`): llama-server when it uses speculative
-   decoding (MTP acceptance included), else llama-bench.
+   decoding (MTP acceptance included) or the model has a shard (engram), else
+   llama-bench.
 4. report the winning keys; `--write` stores them in the model's TOML.
 """
 from __future__ import annotations
@@ -224,7 +225,7 @@ def run(args: argparse.Namespace) -> int:
     rows: list[bn.BenchRow] = []
     exe = bench_bin
     wset = {**base, **winner}
-    engine = bn.select_engine(wset)
+    engine = bn.select_engine(wset, shards=bool(ctx.model.shards))
     payload["bench_engine"] = engine
     if not args.no_bench and engine == "server":
         _server_speed(args, env, wset, ctx.global_cfg.port, payload)

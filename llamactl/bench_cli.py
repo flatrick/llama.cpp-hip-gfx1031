@@ -9,7 +9,8 @@ Two engines:
   VRAM/GTT per depth (see core/serverbench.py).
 
 `--engine auto` picks `server` when the settings use speculative decoding
-(`spec_type`, `model_draft`), else `llama-bench`. Measures speed only; fit is
+(`spec_type`, `model_draft`) or the config has a `shard` (an engram; llama-bench
+has no `--shard` flag), else `llama-bench`. Measures speed only; fit is
 `plan` / `sweep`.
 """
 from __future__ import annotations
@@ -49,7 +50,8 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
     add_model_args(p)
     p.add_argument("--engine", choices=bn.ENGINES, default="auto",
                    help="auto (default): server when the settings use speculative decoding "
-                        "(spec_type, model_draft), else llama-bench")
+                        "(spec_type, model_draft) or the config sets shard (llama-bench has "
+                        "no --shard), else llama-bench")
     p.add_argument("--depths", type=int, nargs="+", metavar="N",
                    help="tokens already in context per test (default: llama-bench 0 and 32768, "
                         "capped below ctx_size; server 0, then 16384 doubling up to 80%% of "
@@ -311,8 +313,12 @@ def check_draft(settings: dict[str, Any], drafts: list[int]) -> None:
 
 def run(args: argparse.Namespace) -> int:
     ctx = load_model_context(args, args.repo_root)
+    shards = bool(ctx.model.shards)
+    if shards and args.engine == "llama-bench":
+        raise CliError("llama-bench has no --shard flag, so it cannot load this model's "
+                       "engram; use --engine server (or auto)")
     facts = local_model(ctx)
-    engine = bn.select_engine(ctx.settings, args.engine)
+    engine = bn.select_engine(ctx.settings, args.engine, shards=shards)
     if args.draft:
         check_draft(ctx.settings, args.draft)
         if engine != "server":
