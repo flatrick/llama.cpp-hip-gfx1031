@@ -82,3 +82,45 @@ def test_winner_settings_picks_tuned_keys() -> None:
                   ok=True, verdict="ok")
     assert fd.winner_settings(r, ("ctx_size", "n_cpu_moe")) == {"ctx_size": 65536,
                                                                  "n_cpu_moe": 32}
+
+
+
+def _host_verifier(verdicts: dict[int, str], log: list[str]) -> fd.Verify:
+    def verify(label: str, o: dict[str, Any]) -> ArmResult:
+        log.append(label)
+        return ArmResult(label, dict(o), ok=True, verdict=verdicts.get(o["n_cpu_moe"], "over"))
+    return verify
+
+
+def test_ram_over_up_step_ends_the_moe_search() -> None:
+    log: list[str] = []
+    res = fd.search_moe(33, 41, _host_verifier({34: "ram-over", 35: "ok"}, log), ctx=65536,
+                        stop=fd.host_stop())
+    assert res.winner is None and log == ["33", "34"]
+    assert res.stopped is not None and res.stopped.verdict == "ram-over"
+
+
+def test_ram_over_candidate_launches_nothing_more() -> None:
+    log: list[str] = []
+    res = fd.search_moe(33, 41, _host_verifier({33: "ram-over"}, log), ctx=65536,
+                        stop=fd.host_stop())
+    assert log == ["33"] and res.winner is None and res.stopped is not None
+
+
+def test_streaming_wins_only_when_allowed() -> None:
+    log: list[str] = []
+    res = fd.search_moe(33, 41, _host_verifier({33: "streaming"}, log), ctx=65536,
+                        stop=fd.host_stop())
+    assert res.winner is None and res.stopped is not None and log == ["33"]
+    log2: list[str] = []
+    res2 = fd.search_moe(33, 41, _host_verifier({33: "streaming", 32: "over"}, log2),
+                         ctx=65536, stop=fd.host_stop(True), allow_streaming=True)
+    assert res2.winner is not None and res2.winner.verdict == "streaming"
+    assert fd.good(res2.winner, allow_streaming=True) and not fd.good(res2.winner)
+
+
+def test_dense_stops_on_ram_over() -> None:
+    def verify(label: str, o: dict[str, Any]) -> ArmResult:
+        return ArmResult(label, o, ok=True, verdict="ram-over")
+    res = fd.search_dense(131072, verify, stop=fd.host_stop())
+    assert res.winner is None and [r.label for r in res.tried] == ["131072"]
