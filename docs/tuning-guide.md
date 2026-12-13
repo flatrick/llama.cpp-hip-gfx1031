@@ -51,6 +51,34 @@ backs it with system RAM (GTT). Reported VRAM then plateaus while generation
 speed collapses. `sweep` flags a GTT increase as `spill?`, and comparing
 measured VRAM with the projection shows the same thing.
 
+**Streaming from storage is invisible too.** Weights the kernel dropped from
+RAM are read back from the SSD on demand, and that also shows up only as lower
+tok/s. Native `sweep` launches therefore run each server in its own cgroup
+(`systemd-run --user --scope`) and report two more columns:
+
+- `RAM`: the server's resident host memory, the largest sampled `anon + shmem`
+  of its cgroup (GiB). Page cache is not counted: it is reclaimable. Process RSS
+  is not used, because it counts mapped pages charged to other cgroups.
+- `rd GB`: the most bytes one measured request (speed sample or `--fill`) read
+  from storage (`read_bytes` in `/proc/<pid>/io`). Reads while loading are
+  shown in the row's note (`host: load read …`) and never count. A batch of N
+  concurrent requests is one delta divided by N.
+
+Two verdicts follow from them, checked after `over` and before `tight`:
+
+- `ram-over`: `RAM` is above the host budget (`MemAvailable − ram_reserve_gb`,
+  or `--ram-budget`).
+- `streaming`: `rd GB` is above `stream_gb` (`configs/llamactl.toml`, default
+  3.0 GiB). On `qwen4-35b-a3b-ple` (b13111, `n_cpu_moe 35`, `load_mode = "mmap"`,
+  cold page cache, 3 runs each), an 8k-token request read 0.4–0.6 GB with free
+  RAM, 6.3–7.9 GB under a 16 GiB cap and 10.8–12.3 GB under an 8 GiB cap.
+  Regenerate with `python docs/probes/stream_summary.py qwen4-35b-a3b-ple`
+  (row `read long GB`; results `results/qwen4-35b-a3b-ple/*-probe-stream-*.json`).
+
+Without the scope (no `systemd-run`, no delegated memory controller) or in a
+container, both columns show `-`, the note names the reason (`host: …`), and
+neither verdict applies.
+
 **Margins for memory the projection can't see.** `plan` adds each as a printed
 `margin` line to every GPU total; `--extra GIB` replaces all of them:
 
@@ -549,6 +577,7 @@ in one go. By hand:
    - `VRAM` vs `proj`;
    - GTT (no `spill?`), also after the fill;
    - granted context (not `clamped`);
+   - `RAM` and `rd GB` (no `ram-over`, no `streaming`);
    - `tg t/s`.
 5. `python -m llamactl bench MODEL --n-cpu-moe ...` to see how much speed each
    offload step costs at the depths you use (MTP included for MTP configs).

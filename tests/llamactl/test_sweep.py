@@ -862,3 +862,269 @@ def test_sweep_filler_code_without_fill_fails_before_anything() -> None:
     args = _sweep_args("--slot-ctx", "1024", "--filler", "code")
     with pytest.raises(sweep_cli.CliError, match="--filler code needs --fill"):
         sweep_cli.run(args)            # repo_root "." has no model config: the check came first
+
+
+# ── host evidence ─────────────────────────────────────────────────────────────
+
+from llamactl.core import hostmem as hm  # noqa: E402
+
+HGIB = 1024 ** 3
+
+
+class HostReader:
+    """A fake cgroup whose read_bytes grow as the fake server loads and answers."""
+
+    def __init__(self, resident: int = int(1.6 * HGIB), file: int = 20 * HGIB) -> None:
+        self.io = hm.Counters()
+        self.stat = {"anon": resident - int(0.4 * HGIB), "shmem": int(0.4 * HGIB), "file": file}
+        self.events: dict[str, int] = {}
+        self.max: int | None = None
+
+    def add(self, n: int) -> None:
+        self.io = hm.Counters(self.io.read_bytes + n, self.io.majflt + 1,
+                              self.io.refault_file_pages)
+
+    def memory_stat(self) -> dict[str, int]:
+        return self.stat
+
+    def memory_events(self) -> dict[str, int]:
+        return self.events
+
+    def parent_oom_kills(self) -> int:
+        return 0
+
+    def memory_peak(self) -> int | None:
+        return 22 * HGIB
+
+    def memory_max(self) -> int | None:
+        return self.max
+
+    def counters(self) -> hm.Counters:
+        return self.io
+
+
+class HostEnv(FakeEnv):
+    """FakeEnv whose launches run in a fake scope: load reads `load`, each speed
+    request `speed`, each fill request `fill` bytes."""
+
+    def __init__(self, behave: Any, *, load: int = 25 * HGIB, speed: int = 400_000_000,
+                 fill: int = 6_900_000_000, reader: HostReader | None = None) -> None:
+        super().__init__(behave)
+        self.reads = {"load": load, "speed": speed, "fill": fill}
+        self.reader = reader or HostReader()
+
+    def env(self) -> sw.SweepEnv:
+        e = super().env()
+        e.host = lambda info: hm.HostMonitor(self.reader, start_thread=False)
+        return e
+
+    def health(self, port: int) -> ServerState:
+        state = super().health(port)
+        if state == ServerState.READY and self.preflight_done and not self.current.get("loaded"):
+            self.current["loaded"] = True
+            self.reader.add(self.reads["load"])
+        return state
+
+    def http(self, url: str, payload: Any, timeout: float) -> Any:
+        if url.endswith("/chat/completions"):
+            content = payload["messages"][0]["content"]
+            fill = sw.FILL_QUESTION in content or EDIT_MARK in content
+            with self.lock:
+                self.reader.add(self.reads["fill" if fill else "speed"])
+        return super().http(url, payload, timeout)
+
+
+def _host_arm(fake: FakeEnv, **opts: Any) -> sw.ArmResult:
+    [r] = sw.run_arms(fake.env(), {"ctx_size": 8192}, [sw.Arm("35")], 8080, _opts(**opts))
+    return r
+
+
+def test_reads_per_measured_request() -> None:
+    """Scenario: Reads per measured request."""
+    fake = HostEnv(lambda s: {"vram": 6.0, "granted": 8192})
+    r = _host_arm(fake, fill_pct=50, fill_text="word " * 20000)
+    assert r.ok and r.host_absent is None and r.host is not None
+    assert r.host.load is not None and r.host.load.read_bytes == 25 * HGIB
+    assert r.host.speed is not None and r.host.speed.read_bytes == 400_000_000
+    assert r.host.fill is not None and r.host.fill.read_bytes == 6_900_000_000
+    assert r.host.read_bytes == 25 * HGIB + 400_000_000 + 6_900_000_000
+    assert r.host.resident_gib == pytest.approx(1.6) and r.host.memory_peak == 22 * HGIB
+
+
+def test_concurrent_batch_reads_are_divided_by_n() -> None:
+    fake = HostEnv(lambda s: {"vram": 6.0, "granted": 8192, "slots": 4})
+    [r] = sw.run_arms(fake.env(), {"ctx_size": 32768, "parallel": 4}, [sw.Arm("4")], 8080,
+                      _opts())
+    assert r.host is not None and r.host.speed is not None
+    assert r.host.speed.requests == 4 and r.host.speed.read_bytes == 400_000_000
+    assert r.host.speed.total_read_bytes == 1_600_000_000
+
+
+def test_thinking_both_keeps_the_largest_reads() -> None:
+    fake = HostEnv(lambda s: {"vram": 6.0, "granted": 8192})
+    orig = fake.http
+    calls = iter([100, 900_000_000])
+
+    def http(url: str, payload: Any, timeout: float) -> Any:
+        if url.endswith("/chat/completions"):
+            fake.reads["speed"] = next(calls)
+        return orig(url, payload, timeout)
+    fake.http = http  # type: ignore[method-assign]
+    r = _host_arm(fake, thinking="both")
+    assert r.host is not None and r.host.speed is not None
+    assert r.host.speed.read_bytes == 900_000_000
+
+
+def test_no_memory_controller_arm_runs_without_host_evidence() -> None:
+    """Scenario: No memory controller (the sweep arm)."""
+    fake = FakeEnv(lambda s: {"vram": 6.0, "granted": 8192})
+    env = fake.env()
+    reason = "memory controller not delegated to the user manager (…: cpu pids)"
+
+    def no_host(info: ServerInfo) -> hm.HostMonitor:
+        raise hm.HostAbsent(reason)
+    env.host = no_host
+    [r] = sw.run_arms(env, {"ctx_size": 8192}, [sw.Arm("35")], 8080, _opts())
+    assert r.ok and r.verdict == "ok"
+    assert r.host is None and r.host_absent == reason
+
+
+def test_make_env_native_without_controller_launches_unscoped(monkeypatch, tmp_path) -> None:
+    from llamactl.core.config import GlobalConfig, ModelConfig
+    reason = "memory controller not delegated to the user manager (x: cpu pids)"
+    monkeypatch.setattr(sw, "scope_unavailable", lambda: reason)
+    scopes: list[Any] = []
+
+    def launch_native(*a: Any, scope: Any = None, **k: Any) -> ServerInfo:
+        scopes.append(scope)
+        return ServerInfo("m", "rocm", "sweep", "native", "0.0.0.0", 8080, "", pid=7, scope=scope)
+    monkeypatch.setattr(sw, "launch_native", launch_native)
+    model = ModelConfig("m", "M", {"hf": "o/r:Q"}, {}, {}, {}, {}, tmp_path / "m.toml")
+    env = sw.make_env(global_cfg=GlobalConfig(), model=model, backend="rocm", mode="native",
+                      state_dir=tmp_path, binary="/x/llama-server")
+    info = env.launch({})
+    assert scopes == [None]
+    with pytest.raises(hm.HostAbsent, match="memory controller not delegated"):
+        env.host(info)
+
+
+def test_make_env_native_scopes_each_launch(monkeypatch, tmp_path) -> None:
+    from llamactl.core.config import GlobalConfig, ModelConfig
+    monkeypatch.setattr(sw, "scope_unavailable", lambda: None)
+    scopes: list[Any] = []
+
+    def launch_native(*a: Any, scope: Any = None, **k: Any) -> ServerInfo:
+        scopes.append(scope)
+        return ServerInfo("m", "rocm", "sweep", "native", "0.0.0.0", 8080, "", pid=7, scope=scope)
+    monkeypatch.setattr(sw, "launch_native", launch_native)
+    model = ModelConfig("m", "M", {"hf": "o/r:Q"}, {}, {}, {}, {}, tmp_path / "m.toml")
+    env = sw.make_env(global_cfg=GlobalConfig(), model=model, backend="rocm", mode="native",
+                      state_dir=tmp_path, binary="/x/llama-server")
+    env.launch({})
+    env.launch({})
+    assert [s.unit.rsplit("-", 1)[1] for s in scopes] == ["1", "2"]
+    assert scopes[0].unit != scopes[1].unit and scopes[0].memory_max_gib is None
+
+
+def test_container_launch_has_no_host_evidence(monkeypatch, tmp_path) -> None:
+    """Scenario: Container launch."""
+    from llamactl.core.config import GlobalConfig, ModelConfig
+    monkeypatch.setattr(sw, "find_runtime", lambda: "podman")
+    model = ModelConfig("m", "M", {"hf": "o/r:Q"}, {}, {}, {}, {}, tmp_path / "m.toml")
+    env = sw.make_env(global_cfg=GlobalConfig(), model=model, backend="rocm",
+                      mode="container", state_dir=tmp_path, image="img:latest")
+    info = ServerInfo("m", "rocm", "sweep", "container", "0.0.0.0", 8080, "",
+                      container_name="c")
+    with pytest.raises(hm.HostAbsent, match="^container$"):
+        env.host(info)
+    fake = FakeEnv(lambda s: {"vram": 6.0, "granted": 8192})
+    e = fake.env()
+    e.host = env.host
+    [r] = sw.run_arms(e, {"ctx_size": 8192}, [sw.Arm("35")], 8080, _opts())
+    assert r.host is None and r.host_absent == "container"
+
+
+def _classified(host: hm.HostEvidence | None, vram: float = 6.0, **opts: Any) -> str:
+    r = sw.ArmResult("35", {}, ok=True, vram_gib=vram, gtt_gib=0.1, gpu_free_gib=5.0,
+                     host=host)
+    return sw.classify(r, _opts(**opts), gtt_floor=0.1)
+
+
+def _reads(n: int) -> hm.RequestReads:
+    return hm.RequestReads(n, 0, 0)
+
+
+def test_verdict_order_with_host_verdicts() -> None:
+    """Scenario: Verdict order with host verdicts."""
+    pinned = hm.HostEvidence(resident_gib=19.0)
+    assert _classified(pinned, host_budget_gib=12.0) == "ram-over"
+    assert _classified(pinned, vram=11.0, host_budget_gib=12.0) == "over"
+    # ram-over before streaming; tight only after both
+    both = hm.HostEvidence(resident_gib=19.0, fill=_reads(7 * HGIB))
+    assert _classified(both, host_budget_gib=12.0) == "ram-over"
+    assert _classified(hm.HostEvidence(resident_gib=1.6), host_budget_gib=12.0) == "ok"
+
+
+def test_capped_arm_streams() -> None:
+    """Scenario: Capped arm streams (an 8k-token fill read 6.9 GB)."""
+    h = hm.HostEvidence(resident_gib=1.6, speed=_reads(400_000_000),
+                        fill=_reads(6_900_000_000))
+    assert _classified(h, host_budget_gib=20.0, stream_gib=3.0) == "streaming"
+
+
+def test_engram_reads_with_free_ram() -> None:
+    """Scenario: Engram reads with free RAM (load 25 GB, requests ≤ 1.14 GB)."""
+    h = hm.HostEvidence(resident_gib=1.6, load=_reads(25_000_000_000),
+                        speed=_reads(1_140_000_000), fill=_reads(620_000_000))
+    assert _classified(h, host_budget_gib=20.0, stream_gib=3.0) == "ok"
+
+
+def test_no_host_evidence_skips_host_verdicts() -> None:
+    assert _classified(None, host_budget_gib=0.5, stream_gib=0.001) == "ok"
+
+
+def test_host_verdict_from_a_measured_sweep() -> None:
+    fake = HostEnv(lambda s: {"vram": 6.0, "granted": 8192})
+    r = _host_arm(fake, fill_pct=50, fill_text="word " * 20000, host_budget_gib=20.0)
+    assert r.verdict == "streaming"   # the fake fill reads 6.9 GB
+
+
+def test_sweep_result_carries_host_evidence(monkeypatch, tmp_path, capsys) -> None:
+    """Scenario: Sweep result carries host evidence (page_cache: task 6.2)."""
+    from llamactl.cli_common import Budget
+    from llamactl.core.config import GlobalConfig, ModelConfig
+    from llamactl.core.hostmem import MemInfo
+    from llamactl.core.machine import GpuMem
+    model = ModelConfig("m", "M", {"hf": "o/r:Q"}, {"ctx_size": 8192}, {}, {}, {},
+                        tmp_path / "m.toml")
+    from llamactl.cli_common import ModelContext
+    ctx = ModelContext(tmp_path, GlobalConfig(), model, "rocm", {"ctx_size": 8192})
+    fake = HostEnv(lambda s: {"vram": 6.0, "granted": 8192})
+    monkeypatch.setattr(sweep_cli, "load_model_context", lambda a, r: ctx)
+    monkeypatch.setattr(sweep_cli, "local_model", lambda c: (_ for _ in ()).throw(CliError("x")))
+    mi = MemInfo(32 * 1024 * 1024, 25 * 1024 * 1024, 0)
+    monkeypatch.setattr(sweep_cli, "live_budget", lambda a, g: Budget(
+        10.0, GpuMem(1.0, 12.0, 0.1), 1.5, False, host_gib=21.0, meminfo=mi))
+    monkeypatch.setattr(sweep_cli.sw, "make_env", lambda **kw: fake.env())
+    real_evidence = sweep_cli.results_store.evidence
+    monkeypatch.setattr(sweep_cli.results_store, "evidence",
+                        lambda gpu=None, **kw: real_evidence(gpu, env_fn=lambda: {}, **kw))
+    args = _moe_args("--values", "35")
+    args.repo_root = tmp_path
+    assert sweep_cli.run(args) == 0
+    out = capsys.readouterr().out
+    assert "rd GB" in out and "host: load read 26.8 GB" in out
+    [saved] = (tmp_path / "results" / "m").glob("*-sweep-moe.json")
+    doc = json.loads(saved.read_text())
+    assert doc["host_before"]["MemAvailable"] == 25 * 1024 * 1024
+    assert doc["host_budget_gib"] == 21.0 and doc["stream_gb"] == 3.0
+    host = doc["arms"][0]["host"]
+    for key in ("memory_peak", "resident_gib", "file_gib", "majflt", "read_bytes",
+                "refault_file_pages"):
+        assert host[key] is not None, key
+    assert host["speed"]["read_bytes"] == 400_000_000
+
+
+def test_format_row_shows_host_reason_when_absent() -> None:
+    r = sw.ArmResult("35", {}, ok=True, verdict="ok", host_absent="container")
+    assert "host: container" in format_row(r)

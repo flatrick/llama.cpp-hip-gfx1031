@@ -201,7 +201,9 @@ def run(args: argparse.Namespace) -> int:
     except sw.SweepError as exc:
         raise CliError(str(exc)) from exc
     opts = sw.SweepOptions(budget_gib=budget.gib, min_free_gib=budget.reserve_gib,
-                           load_timeout_s=args.load_timeout, fill_pct=args.fill)
+                           load_timeout_s=args.load_timeout, fill_pct=args.fill,
+                           host_budget_gib=budget.host_gib,
+                           stream_gib=ctx.global_cfg.stream_gb)
     if args.fill:
         opts.fill_text = load_filler(args.repo_root).text
     measured: list[sw.ArmResult] = []

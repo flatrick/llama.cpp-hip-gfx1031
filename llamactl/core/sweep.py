@@ -24,9 +24,14 @@ Every guard below exists because its absence gives a plausible wrong answer:
   while throughput collapses, so VRAM alone cannot tell a fit from a spill.
 - Parse the load log for per-device buffer sizes and the fit warning: --fit
   only *warns* when it cannot fit, and never exits non-zero.
+- Read host memory from the server's own cgroup (native launches run in a
+  `systemd-run --user --scope`): process RSS counts mapped pages charged to
+  other cgroups, and weights streamed from storage show up only as lower tok/s
+  unless the bytes read per request are measured.
 """
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import statistics
@@ -43,6 +48,19 @@ from typing import Any
 
 from llamactl.core.config import GlobalConfig, ModelConfig, resolve_settings
 from llamactl.core.filler import EditAnchor
+from llamactl.core.hostmem import (
+    GIB,
+    CgroupReader,
+    HostAbsent,
+    HostEvidence,
+    HostMonitor,
+    RequestReads,
+    ScopeSpec,
+    cgroup_of,
+    request_reads,
+    scope_unavailable,
+    scope_unit,
+)
 from llamactl.core.project import ProjectionError, Projector
 from llamactl.core.lifecycle import (
     ServerInfo,
@@ -161,6 +179,13 @@ def parse_load_log(text: str) -> LoadFacts:
 
 # ── Environment (all side effects, injectable for tests) ──────────────────────
 
+HOST_CONTAINER = "container"
+
+
+def _no_host(info: ServerInfo) -> HostMonitor:
+    raise HostAbsent("no host monitor")
+
+
 @dataclass
 class SweepEnv:
     launch: Callable[[dict[str, Any]], ServerInfo]
@@ -173,6 +198,9 @@ class SweepEnv:
     http: Callable[[str, dict[str, Any] | None, float], Any] = http_json
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
+    # Host memory of a launched server; raises HostAbsent(reason) when it cannot
+    # be measured (container, no scope, no memory controller).
+    host: Callable[[ServerInfo], HostMonitor] = _no_host
 
 
 def make_env(
@@ -208,13 +236,27 @@ def make_env(
 
         def vram(info: ServerInfo) -> VramSnapshot | None:
             return read_server_vram_snapshot(info, runtime)
+
+        def host(info: ServerInfo) -> HostMonitor:
+            # the container's cgroup belongs to the runtime; containers are A/B only
+            raise HostAbsent(HOST_CONTAINER)
     else:
         exe = binary or shutil.which("llama-server")
         if not exe:
             raise SweepError("llama-server not found in PATH (pass --binary)")
 
+        no_scope = scope_unavailable()
+        launches = itertools.count(1)
+
         def launch(settings: dict[str, Any]) -> ServerInfo:
-            return launch_native(global_cfg, model, settings, backend, "sweep", exe, state_dir)
+            scope = None if no_scope else ScopeSpec(scope_unit(model.id, next(launches)))
+            return launch_native(global_cfg, model, settings, backend, "sweep", exe, state_dir,
+                                 scope=scope)
+
+        def host(info: ServerInfo) -> HostMonitor:
+            if info.scope is None or info.pid is None:
+                raise HostAbsent(no_scope or "launched without a scope")
+            return HostMonitor(CgroupReader(info.pid, cgroup_of(info.pid, info.scope.unit)))
 
         def alive(info: ServerInfo) -> bool:
             return info.pid is not None and _is_pid_alive(info.pid)
@@ -246,7 +288,7 @@ def make_env(
             return read_server_vram_snapshot(info, None)
 
     return SweepEnv(launch=launch, stop=stop, alive=alive, health=check_health, logs=logs,
-                    vram=vram, gpu_mem=read_gpu_mem)
+                    vram=vram, gpu_mem=read_gpu_mem, host=host)
 
 
 # ── One arm ───────────────────────────────────────────────────────────────────
@@ -429,6 +471,9 @@ class ArmResult:
     # first mode, except fill VRAM/GTT, which hold the highest reading
     thinking: str | None = None
     thinking_runs: list[ThinkingRun] = field(default_factory=list)
+    # Host memory from the server's cgroup, or why it is absent
+    host: HostEvidence | None = None
+    host_absent: str | None = None
 
     @property
     def clamped(self) -> bool:
@@ -471,6 +516,11 @@ class SweepOptions:
     fill_text: str | None = None        # what to fill with: a filler's text (core/filler.py)
     fill_anchors: tuple[EditAnchor, ...] = ()  # code filler: ask the edit task instead
     thinking: str | None = None         # off | on | both; None sends no template kwargs
+    # Host verdicts: resident memory above host_budget_gib is `ram-over`; a
+    # measured request reading more than stream_gib from storage is `streaming`.
+    host_budget_gib: float | None = None
+    stream_gib: float = 3.0
+    allow_streaming: bool = False       # find: a `streaming` arm may win
 
 
 def _measure_speed(env: SweepEnv, port: int, opts: SweepOptions, result: ArmResult,
@@ -642,10 +692,18 @@ def _measure_concurrent_fill(env: SweepEnv, info: ServerInfo, port: int, opts: S
     _read_fill_memory(env, info, result)
 
 
+def _larger(a: RequestReads | None, b: RequestReads) -> RequestReads:
+    return b if a is None or b.read_bytes > a.read_bytes else a
+
+
 def _measure_modes(env: SweepEnv, info: ServerInfo, port: int, opts: SweepOptions,
-                   result: ArmResult) -> None:
+                   result: ArmResult, monitor: HostMonitor | None = None) -> None:
     """Speed sample, then fill, once per thinking mode on the loaded server: with
-    `both`, speed off, speed on, fill off, fill on. The fill prompt is built once."""
+    `both`, speed off, speed on, fill off, fill on. The fill prompt is built once.
+    With a host monitor, each request's storage reads are a delta of their own
+    (a concurrent batch: divided by its N); the largest per kind is kept."""
+    host = result.host
+    n = result.slots or 1
     modes = thinking_modes(opts.thinking)
     runs = ([ThinkingRun("on" if m else "off") for m in modes]
             if opts.thinking is not None else [])
@@ -653,7 +711,11 @@ def _measure_modes(env: SweepEnv, info: ServerInfo, port: int, opts: SweepOption
     if opts.generate:
         for i, mode in enumerate(modes):
             _clear_fields(result, SPEED_FIELDS)
+            if monitor is not None:
+                monitor.mark()
             _measure_speed(env, port, opts, result, mode)
+            if monitor is not None and host is not None:
+                host.speed = _larger(host.speed, monitor.since_mark(n))
             if runs:
                 _copy_fields(result, runs[i], SPEED_FIELDS)
             if result.error is not None:
@@ -663,7 +725,11 @@ def _measure_modes(env: SweepEnv, info: ServerInfo, port: int, opts: SweepOption
         for i, mode in enumerate(modes):
             if text is not None:
                 _clear_fields(result, FILL_FIELDS)
+                if monitor is not None:
+                    monitor.mark()
                 _send_fill(env, info, port, opts, result, text, mode)
+                if monitor is not None and host is not None:
+                    host.fill = _larger(host.fill, monitor.since_mark(n))
             if runs:
                 _copy_fields(result, runs[i], FILL_FIELDS)
     if len(runs) > 1:  # the row shows the first mode; the fill's peak memory counts
@@ -710,7 +776,13 @@ def run_arm(
         result.error = f"launch failed: {exc}"
         result.verdict = "fail"
         return result
+    monitor: HostMonitor | None = None
     try:
+        try:
+            monitor = env.host(info)
+            result.host = HostEvidence()
+        except HostAbsent as exc:
+            result.host_absent = str(exc)
         while True:
             state = env.health(port)
             if state == ServerState.READY:
@@ -727,6 +799,9 @@ def run_arm(
                 return result
             env.sleep(opts.poll_s)
         result.load_s = env.clock() - t0
+        if monitor is not None and result.host is not None:
+            # a fresh process: its totals so far are the load's reads
+            result.host.load = request_reads(monitor.counters())
         result.granted_ctx = granted_ctx(env.http, port)
         result.slots = server_slots(env.http, port) or explicit_parallel(settings)
         result.facts = parse_load_log(env.logs(info))
@@ -742,11 +817,22 @@ def run_arm(
         gpu = env.gpu_mem()
         if gpu is not None:
             result.gpu_free_gib = gpu.vram_free_gib
-        _measure_modes(env, info, port, opts, result)
+        _measure_modes(env, info, port, opts, result, monitor)
         result.ok = result.error is None
         return result
     finally:
+        if monitor is not None and result.host is not None:
+            _finish_host(monitor, result.host)
         env.stop(info)
+
+
+def _finish_host(monitor: HostMonitor, host: HostEvidence) -> None:
+    """Run totals into `host`, keeping the request deltas already recorded.
+    Read before the server stops: systemd removes the scope when it exits."""
+    final = monitor.final()
+    for name in ("memory_peak", "resident_gib", "file_gib", "majflt", "read_bytes",
+                 "refault_file_pages", "oom_kill", "memory_max"):
+        setattr(host, name, getattr(final, name))
 
 
 def classify(result: ArmResult, opts: SweepOptions, gtt_floor: float | None) -> str:
@@ -763,9 +849,27 @@ def classify(result: ArmResult, opts: SweepOptions, gtt_floor: float | None) -> 
                default=None)
     if vram is not None and vram > opts.budget_gib:
         return "over"
+    host = host_verdict(result, opts)
+    if host is not None:
+        return host
     if result.gpu_free_gib is not None and result.gpu_free_gib < opts.min_free_gib:
         return "tight"
     return "ok"
+
+
+def host_verdict(result: ArmResult, opts: SweepOptions) -> str | None:
+    """`ram-over` or `streaming`, or None. Arms without host evidence get neither;
+    load-time reads never count toward `streaming`."""
+    h = result.host
+    if h is None:
+        return None
+    if (opts.host_budget_gib is not None and h.resident_gib is not None
+            and h.resident_gib > opts.host_budget_gib):
+        return "ram-over"
+    reads = h.max_request_read_bytes()
+    if reads is not None and reads > opts.stream_gib * GIB:
+        return "streaming"
+    return None
 
 
 def classify_all(results: Sequence[ArmResult], opts: SweepOptions) -> None:
