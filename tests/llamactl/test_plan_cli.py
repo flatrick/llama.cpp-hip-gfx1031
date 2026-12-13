@@ -68,6 +68,7 @@ def test_plan_moe_table_and_suggestion(monkeypatch, tmp_path, capsys) -> None:
 
 
 def test_plan_moe_mtp_margin_is_applied(monkeypatch, tmp_path, capsys) -> None:
+    """Scenario: MTP margin changes the answer."""
     s = {"ctx_size": 65536, "spec_type": "draft-mtp"}
     _setup(monkeypatch, tmp_path, s, moe=True)
     plan_cli.run(_args(tmp_path, ctx=[65536]))
