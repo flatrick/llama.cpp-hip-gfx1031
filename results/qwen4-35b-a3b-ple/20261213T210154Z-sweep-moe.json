@@ -1,0 +1,323 @@
+{
+  "model": "qwen4-35b-a3b-ple",
+  "kind": "moe",
+  "time_utc": "2026-12-13T21:01:54.769657+00:00",
+  "environment": {
+    "kernel": "7.3.7-arch1-1",
+    "rocm": "10.2.0",
+    "llama_server": "/usr/bin/llama-server",
+    "llama_build": "13111",
+    "llama_commit": "218c576c89",
+    "gfx_targets": "gfx1031"
+  },
+  "gpu_before": {
+    "vram_used_gib": 1.0434303283691406,
+    "vram_total_gib": 11.984375,
+    "gtt_used_gib": 0.3189582824707031,
+    "card": "card1"
+  },
+  "host_before": {
+    "MemTotal": 32772308,
+    "MemAvailable": 24323984,
+    "SwapTotal": 33554428
+  },
+  "host_budget_gib": 19.197158813476562,
+  "ram_reserve_gb": 4.0,
+  "stream_gb": 3.0,
+  "model_files": [
+    {
+      "path": "/home/flatrick/LLM/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+      "bytes": 24719106144
+    },
+    {
+      "path": "/home/flatrick/LLM/Qwen4-35B-A3B-GGUF/engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file",
+      "bytes": 21760487616
+    }
+  ],
+  "backend": "rocm",
+  "mode": "native",
+  "budget_gib": 10.74094467163086,
+  "reserve_gib": 0.2,
+  "fill_pct": 8.0,
+  "filler_sha256": "8839d06271277f1aab5c320947bd00d870a36a489731e08cc6c3a588beba0931",
+  "filler_kind": "books",
+  "filler_mismatches": [],
+  "thinking": null,
+  "ram_caps_gib": [
+    16.0,
+    8.0
+  ],
+  "page_cache": "cold",
+  "settings": {
+    "ctx_size": 130048,
+    "batch_size": 4096,
+    "ubatch_size": 2048,
+    "n_cpu_moe": 36,
+    "parallel": 1,
+    "flash_attn": "on",
+    "load_mode": "mmap",
+    "no_mmproj": true,
+    "lazy_mode": "on",
+    "override_tensor": "per_layer_token_embd=CPU",
+    "jinja": true,
+    "cram": 2048,
+    "top_k": 20,
+    "top_p": 0.8,
+    "temp": 0.7,
+    "presence_penalty": 1.5,
+    "reasoning": "auto",
+    "no_prefill_assistant": true,
+    "min_p": 0.0,
+    "repeat_penalty": 1.0,
+    "spec_type": "draft-mtp",
+    "spec_draft_n_max": 2,
+    "cache_type_k": "q8_0",
+    "cache_type_v": "q8_0"
+  },
+  "arms": [
+    {
+      "label": "36 cap16G",
+      "settings": {
+        "ctx_size": 130048,
+        "batch_size": 4096,
+        "ubatch_size": 2048,
+        "n_cpu_moe": 36,
+        "parallel": 1,
+        "flash_attn": "on",
+        "load_mode": "mmap",
+        "no_mmproj": true,
+        "lazy_mode": "on",
+        "override_tensor": "per_layer_token_embd=CPU",
+        "jinja": true,
+        "cram": 2048,
+        "top_k": 20,
+        "top_p": 0.8,
+        "temp": 0.7,
+        "presence_penalty": 1.5,
+        "reasoning": "auto",
+        "no_prefill_assistant": true,
+        "min_p": 0.0,
+        "repeat_penalty": 1.0,
+        "spec_type": "draft-mtp",
+        "spec_draft_n_max": 2,
+        "cache_type_k": "q8_0",
+        "cache_type_v": "q8_0",
+        "verbosity": 4
+      },
+      "ok": true,
+      "error": null,
+      "load_s": 19.082750898000086,
+      "requested_ctx": 130048,
+      "granted_ctx": 130048,
+      "slots": 1,
+      "vram_gib": 9.906925201416016,
+      "gtt_gib": 0.01961517333984375,
+      "gpu_free_gib": 1.0673751831054688,
+      "estimate_gib": 9.7236328125,
+      "prompt_n": 1949,
+      "prompt_tps": 76.8798049138463,
+      "gen_tps": 18.004325794050217,
+      "draft": "97/124",
+      "reasoning_chars": 63,
+      "concurrent": null,
+      "fill_tokens": 9982,
+      "fill_vram_gib": 10.5823974609375,
+      "fill_gtt_gib": 0.027431488037109375,
+      "fill_pp_tps": 171.69162814455444,
+      "fill_tg_tps": 25.342667935818973,
+      "fill_error": null,
+      "fill_concurrent": null,
+      "fill_draft": "86/144",
+      "fill_reasoning_chars": 498,
+      "fill_edit_source": null,
+      "fill_edit_function": null,
+      "fill_edit_distance_tokens": null,
+      "facts": {
+        "offloaded": [
+          42,
+          42
+        ],
+        "model_mib": {
+          "CPU_Mapped": 39177.229999999996,
+          "ROCm0": 5138.7
+        },
+        "kv_mib": {
+          "ROCm0": 2004.23
+        },
+        "compute_mib": {
+          "ROCm0": 3726.54,
+          "ROCm_Host": 627.8100000000001
+        },
+        "rs_mib": {
+          "ROCm0": 68.13
+        },
+        "fit_failure": null,
+        "fit_ctx_reduced": null,
+        "server_projected_mib": 9841
+      },
+      "verdict": "streaming",
+      "thinking": null,
+      "thinking_runs": [],
+      "host": {
+        "memory_peak": 17179873280,
+        "resident_gib": 1.4901046752929688,
+        "file_gib": 15.80511474609375,
+        "majflt": 94336,
+        "read_bytes": 43719602176,
+        "refault_file_pages": 4447001,
+        "oom_kill": 0,
+        "memory_max": 17179869184,
+        "load": {
+          "read_bytes": 25990512640,
+          "majflt": 4236,
+          "refault_file_pages": 309931,
+          "requests": 1,
+          "total_read_bytes": null
+        },
+        "speed": {
+          "read_bytes": 15012511744,
+          "majflt": 31426,
+          "refault_file_pages": 3649637,
+          "requests": 1,
+          "total_read_bytes": null
+        },
+        "fill": {
+          "read_bytes": 2716430336,
+          "majflt": 58672,
+          "refault_file_pages": 487429,
+          "requests": 1,
+          "total_read_bytes": null
+        }
+      },
+      "host_absent": null,
+      "page_cache_before": {
+        "/home/flatrick/LLM/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf": 0,
+        "/home/flatrick/LLM/Qwen4-35B-A3B-GGUF/engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file": 0
+      },
+      "clamped": false,
+      "target_ctx": 130048
+    },
+    {
+      "label": "36 cap8G",
+      "settings": {
+        "ctx_size": 130048,
+        "batch_size": 4096,
+        "ubatch_size": 2048,
+        "n_cpu_moe": 36,
+        "parallel": 1,
+        "flash_attn": "on",
+        "load_mode": "mmap",
+        "no_mmproj": true,
+        "lazy_mode": "on",
+        "override_tensor": "per_layer_token_embd=CPU",
+        "jinja": true,
+        "cram": 2048,
+        "top_k": 20,
+        "top_p": 0.8,
+        "temp": 0.7,
+        "presence_penalty": 1.5,
+        "reasoning": "auto",
+        "no_prefill_assistant": true,
+        "min_p": 0.0,
+        "repeat_penalty": 1.0,
+        "spec_type": "draft-mtp",
+        "spec_draft_n_max": 2,
+        "cache_type_k": "q8_0",
+        "cache_type_v": "q8_0",
+        "verbosity": 4
+      },
+      "ok": true,
+      "error": null,
+      "load_s": 21.15381092199823,
+      "requested_ctx": 130048,
+      "granted_ctx": 130048,
+      "slots": 1,
+      "vram_gib": 9.907238006591797,
+      "gtt_gib": 0.01961517333984375,
+      "gpu_free_gib": 1.1196136474609375,
+      "estimate_gib": 9.7236328125,
+      "prompt_n": 1949,
+      "prompt_tps": 40.710312020207354,
+      "gen_tps": 18.084165754686357,
+      "draft": "97/124",
+      "reasoning_chars": 63,
+      "concurrent": null,
+      "fill_tokens": 9982,
+      "fill_vram_gib": 10.582351684570312,
+      "fill_gtt_gib": 0.027431488037109375,
+      "fill_pp_tps": 421.47141404546096,
+      "fill_tg_tps": 32.52034515744449,
+      "fill_error": null,
+      "fill_concurrent": null,
+      "fill_draft": "86/144",
+      "fill_reasoning_chars": 498,
+      "fill_edit_source": null,
+      "fill_edit_function": null,
+      "fill_edit_distance_tokens": null,
+      "facts": {
+        "offloaded": [
+          42,
+          42
+        ],
+        "model_mib": {
+          "CPU_Mapped": 39177.229999999996,
+          "ROCm0": 5138.7
+        },
+        "kv_mib": {
+          "ROCm0": 2004.23
+        },
+        "compute_mib": {
+          "ROCm0": 3726.54,
+          "ROCm_Host": 627.8100000000001
+        },
+        "rs_mib": {
+          "ROCm0": 68.13
+        },
+        "fit_failure": null,
+        "fit_ctx_reduced": null,
+        "server_projected_mib": 9841
+      },
+      "verdict": "streaming",
+      "thinking": null,
+      "thinking_runs": [],
+      "host": {
+        "memory_peak": 8589946880,
+        "resident_gib": 1.4901924133300781,
+        "file_gib": 7.826141357421875,
+        "majflt": 50847,
+        "read_bytes": 49514070016,
+        "refault_file_pages": 5909028,
+        "oom_kill": 0,
+        "memory_max": 8589934592,
+        "load": {
+          "read_bytes": 28013142016,
+          "majflt": 8371,
+          "refault_file_pages": 790547,
+          "requests": 1,
+          "total_read_bytes": null
+        },
+        "speed": {
+          "read_bytes": 19633790976,
+          "majflt": 40038,
+          "refault_file_pages": 4789540,
+          "requests": 1,
+          "total_read_bytes": null
+        },
+        "fill": {
+          "read_bytes": 1866977280,
+          "majflt": 2427,
+          "refault_file_pages": 328895,
+          "requests": 1,
+          "total_read_bytes": null
+        }
+      },
+      "host_absent": null,
+      "page_cache_before": {
+        "/home/flatrick/LLM/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf": 0,
+        "/home/flatrick/LLM/Qwen4-35B-A3B-GGUF/engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file": 0
+      },
+      "clamped": false,
+      "target_ctx": 130048
+    }
+  ]
+}
