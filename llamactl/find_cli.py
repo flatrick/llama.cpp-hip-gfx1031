@@ -73,6 +73,27 @@ def add_parser(sub: argparse._SubParsersAction, repo_root: Path) -> None:
     p.set_defaults(repo_root=repo_root, func=run)
 
 
+def tuned_keys(is_moe: bool, cache: bool, slots: bool) -> tuple[str, ...]:
+    """The keys `find` varies and `--write` stores."""
+    keys: tuple[str, ...] = ("ctx_size", "n_cpu_moe") if is_moe else ("ctx_size",)
+    if cache:
+        keys += ("cache_type_k", "cache_type_v")
+    if slots:
+        keys += ("parallel", "kv_unified", "no_kv_unified")
+    return keys
+
+
+def check_not_fixed(fixed: dict[str, Any], keys: tuple[str, ...], path: Path) -> None:
+    """Top-level keys are fixed for the model id: `find` must not tune them, and
+    `--write` would put a second copy in [settings], which fails to load."""
+    clash = [k for k in keys if k in fixed]
+    if clash:
+        names = ", ".join(clash)
+        raise CliError(f"{path}: {names} {'is' if len(clash) == 1 else 'are'} set at the top "
+                       "level, which fixes it for this model id, so find cannot tune it; "
+                       f"move {names} into [settings] to let find search it")
+
+
 def write_settings(path: Path, backends: dict[str, dict[str, Any]], backend: str,
                    values: dict[str, Any]) -> list[str]:
     """Store values in the model TOML (comments preserved); returns 'section.key = v'."""
@@ -128,6 +149,8 @@ def run(args: argparse.Namespace) -> int:
         if not args.ctx:
             raise CliError("--slots needs --ctx (the context per slot)")
         base.update({"parallel": args.slots, **sw.layout_keys(args.layout)})
+    keys = tuned_keys(facts.is_moe, bool(args.cache), args.slots is not None)
+    check_not_fixed(ctx.model.fixed, keys, ctx.model.path)
     extra, notes = ((args.extra, [f"+{args.extra:.2f} GiB (--extra)"])
                     if args.extra is not None else projection_margin(base, facts.path))
     usable_mib = (budget.gib - extra) * 1024
@@ -196,16 +219,10 @@ def run(args: argparse.Namespace) -> int:
     try:
         if facts.is_moe:
             res = fd.search_moe(n0, facts.block_count, verify, ctx=target * n_slots)
-            keys: tuple[str, ...] = ("ctx_size", "n_cpu_moe")
         else:
             res = fd.search_dense(c0, verify, slots=n_slots)
-            keys = ("ctx_size",)
     except sw.SweepError as exc:
         raise CliError(str(exc)) from exc
-    if args.cache:
-        keys += ("cache_type_k", "cache_type_v")
-    if args.slots is not None:
-        keys += ("parallel", "kv_unified", "no_kv_unified")
 
     payload: dict[str, Any] = {"backend": ctx.backend, "mode": mode, "build": build_label,
                                "target_ctx": target, "slots": n_slots,

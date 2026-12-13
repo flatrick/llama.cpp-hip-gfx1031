@@ -258,3 +258,29 @@ def test_find_engram_winner_is_timed_through_the_server(monkeypatch, tmp_path) -
     find_cli.run(_args(tmp_path, depths=[0]))
     doc = json.loads(next((tmp_path / "results" / "m").glob("*-find.json")).read_text())
     assert doc["bench_engine"] == "server" and called == []
+
+
+# A tuned key fixed at the top level: refuse before any launch, write nothing.
+@pytest.mark.parametrize("fixed_line, kw, named", [
+    ("n_cpu_moe = 30", {}, "n_cpu_moe"),
+    ("ctx_size = 65536", {}, "ctx_size"),
+    ("cache_type_v = \"q8_0\"", {"cache": "q8_0"}, "cache_type_v"),
+    ("parallel = 4", {"slots": 4, "ctx": 16384}, "parallel"),
+])
+def test_find_refuses_to_tune_a_fixed_top_level_key(monkeypatch, tmp_path, fixed_line, kw,
+                                                    named) -> None:
+    key = fixed_line.split(" ")[0]
+    body = "\n".join(line for line in MODEL_TOML.splitlines() if not line.startswith(key + " "))
+    toml = body.replace('hf = "o/r:Q"', f'hf = "o/r:Q"\n{fixed_line}') + "\n"
+    cfg_path, server = _setup(monkeypatch, tmp_path, 8.7, toml=toml)
+    with pytest.raises(find_cli.CliError, match=f"{named}.*top level.*find cannot tune it"):
+        find_cli.run(_args(tmp_path, write=True, **kw))
+    assert server.launched == [] and cfg_path.read_text() == toml
+
+
+def test_find_write_with_an_untuned_fixed_key_still_loads(monkeypatch, tmp_path) -> None:
+    toml = MODEL_TOML.replace('hf = "o/r:Q"', 'hf = "o/r:Q"\njinja = true')
+    cfg_path, _ = _setup(monkeypatch, tmp_path, 8.7, toml=toml)
+    assert find_cli.run(_args(tmp_path, write=True, no_bench=True)) == 0
+    model = load_model(cfg_path)
+    assert model.fixed["jinja"] is True and model.settings["n_cpu_moe"] == 31

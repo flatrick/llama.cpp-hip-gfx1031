@@ -99,6 +99,17 @@ When a config sets `model` or `shard`, a container launch (`run.py --container` 
 - **WHEN** `model` and `shard` are both in `/m/x/`
 - **THEN** the command mounts `/m/x:/m/x:ro` exactly once
 
+### Requirement: find leaves fixed keys alone
+Before planning or launching anything, `llamactl find` SHALL refuse with an error naming the key when a key it would tune (`ctx_size`, `n_cpu_moe` for MoE models, the KV cache types with `--cache`, the slot keys with `--slots`) is set at the top level. Top-level keys are fixed for the model id, and `--write` would add a second copy in `[settings]` that fails to load.
+
+#### Scenario: Tuned key fixed at the top level
+- **WHEN** a MoE config sets `n_cpu_moe = 30` at the top level and `find --write` runs
+- **THEN** it exits with an error naming `n_cpu_moe` before any launch, and the model TOML is unchanged
+
+#### Scenario: Untuned fixed key
+- **WHEN** a config sets `jinja = true` at the top level and `find --write` runs
+- **THEN** `find` runs, writes its tuned keys to `[settings]`, and the config still loads
+
 ## MODIFIED Requirements
 
 ### Requirement: Local model resolution
