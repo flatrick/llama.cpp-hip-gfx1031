@@ -1,0 +1,18 @@
+qwen4-35b-a3b-ple · rocm/native · GPU 11.98 GiB · in use now 0.78 · reserve 0.20 → budget 11.01 GiB for the model
+RAM 31.25 GiB · available now 20.73 · reserve 4.00 → budget 16.73 GiB resident
+page cache: cold (model files dropped before every launch)
+VRAM/GTT = this server's own allocation; proj = llama-fit-params projection (+ computed MTP draft context; excludes mmproj); free = whole GPU after load;
+RAM = resident host memory of the server's cgroup (anon + shmem, GiB); rd GB = most bytes one measured request read from storage (load excluded);
+slots = as the server reports them; ctx = context per slot (/props);
+with N > 1 slots, N requests run at once: tg = decode rate summed over them, pp = mean per request
+
+         arm slots      ctx  load s   VRAM   GTT   proj  free  pp t/s  tg t/s    draft   RAM  rd GB  verdict
+          36     1   130048      19   9.91  0.02   9.72  1.30     183    31.8   97/124   1.6   6.15  ok  (server projected 9.61 GiB; 38.26 GiB weights on CPU; host: load read 25.3 GB, page cache 23.6 GiB, weights cached 24.1 of 24.7 GB during the 6.1 GB request; 0.0 GB of the model files cached before launch)
+             at 102852 tokens: VRAM 10.58 (+0.67) GTT 0.03 · pp 397 t/s · tg 24.9 t/s · draft 84/148 · read 6.15 GB
+
+smallest n_cpu_moe inside budget: 36  (9.91 GiB VRAM, 31.8 tok/s)
+persist it in configs/models/qwen4-35b-a3b-ple.toml [settings]:
+  n_cpu_moe = 36
+  ctx_size = 130048
+
+saved results/qwen4-35b-a3b-ple/20261213T213002Z-sweep-moe.json

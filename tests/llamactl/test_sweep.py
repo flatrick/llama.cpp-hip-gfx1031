@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import threading
+import os
 from pathlib import Path
 from typing import Any
 
@@ -1308,3 +1309,107 @@ def test_page_files_lists_model_shards_and_draft(tmp_path) -> None:
                         tmp_path / "m.toml")
     ctx = ModelContext(tmp_path, GlobalConfig(), model, "rocm", {"model_draft": str(draft)})
     assert page_files(ctx) == (main, shard, draft)
+
+
+
+# ── streaming rule: reads and the weight files' page cache ────────────────────
+
+def _weights(read: int, size: int, before: int, after: int) -> hm.RequestReads:
+    return hm.RequestReads(read, 0, 0, weights_size=size, weights_cached_before=before,
+                           weights_cached_after=after)
+
+
+MAIN = 24_719_106_144   # qwen4-35b-a3b-ple main GGUF
+
+
+def test_shard_reads_with_cached_weights() -> None:
+    """Scenario: Shard reads with cached weights (task 10.2: 5.92 GB read, main GGUF
+    cached at 24.63-24.66 GB of 24.72)."""
+    h = hm.HostEvidence(resident_gib=1.6, fill=_weights(5_920_000_000, MAIN,
+                                                        24_630_000_000, 24_660_000_000))
+    assert _classified(h, host_budget_gib=20.0, stream_gib=3.0) == "ok"
+
+
+def test_capped_weights_not_fully_cached_stream() -> None:
+    """The 16 GiB cap: the cache can't hold the 24.7 GB file; 15 GB read."""
+    h = hm.HostEvidence(resident_gib=1.5, speed=_weights(15_010_000_000, MAIN,
+                                                         16_000_000_000, 16_100_000_000))
+    assert _classified(h, host_budget_gib=20.0, stream_gib=3.0) == "streaming"
+
+
+def test_weights_lost_during_the_request_stream() -> None:
+    """Fully cached at the start, 2 GB short at the end: the request evicted weights."""
+    h = hm.HostEvidence(fill=_weights(4 * 10 ** 9, MAIN, MAIN, MAIN - 2 * 10 ** 9))
+    assert _classified(h, host_budget_gib=20.0, stream_gib=3.0) == "streaming"
+
+
+def test_few_reads_never_stream_even_with_weights_short() -> None:
+    h = hm.HostEvidence(speed=_weights(10 ** 9, MAIN, 0, 0))
+    assert _classified(h, host_budget_gib=20.0, stream_gib=3.0) == "ok"
+
+
+def test_monitor_records_the_weights_cache_around_a_request() -> None:
+    reader = HostReader(resident=HGIB)
+    mon = hm.HostMonitor(reader, start_thread=False)
+    states = iter([(MAIN, MAIN), (MAIN - 3 * 10 ** 9, MAIN)])
+    mon.weights = lambda: next(states)
+    mon.mark()
+    reader.add(4 * HGIB)
+    r = mon.since_mark()
+    assert (r.weights_cached_before, r.weights_cached_after, r.weights_size) == \
+        (MAIN, MAIN - 3 * 10 ** 9, MAIN)
+    assert r.weights_short and r.streams(3 * HGIB)
+
+
+def test_weights_probe_sums_files_and_falls_back_when_unreadable(tmp_path) -> None:
+    a, b = tmp_path / "a.gguf", tmp_path / "d.gguf"
+    a.write_bytes(b"x" * 100)
+    b.write_bytes(b"y" * 50)
+    probe = hm.weights_probe([a, b], lambda ps: {str(p): 10 for p in ps})
+    assert probe is not None and probe() == (20, 150)
+    unreadable = hm.weights_probe([a], lambda ps: {str(p): None for p in ps})
+    assert unreadable is not None and unreadable() is None
+    assert hm.weights_probe([tmp_path / "missing.gguf"], lambda ps: {}) is None
+    # unknown cache state: reads alone decide
+    assert hm.RequestReads(4 * HGIB, 0, 0).streams(3 * HGIB)
+
+
+def test_gpu_side_pages_may_leave_the_cache() -> None:
+    """6 GB read; 5.5 GB of the file (GPU-side weights) left the cache, but the
+    CPU-side weights (17863 MiB on qwen4-35b-a3b-ple) stayed: not streaming."""
+    need = 17863 * 1024 * 1024
+    ok = hm.RequestReads(6 * 10 ** 9, 0, 0, weights_size=MAIN, weights_cached_before=MAIN - 5_500_000_000,
+                         weights_cached_after=MAIN - 5_500_000_000, weights_needed=need)
+    assert ok.weights_short is False and not ok.streams(3 * HGIB)
+    short = hm.RequestReads(6 * 10 ** 9, 0, 0, weights_size=MAIN, weights_cached_before=need - HGIB,
+                            weights_cached_after=need, weights_needed=need)
+    assert short.streams(3 * HGIB)
+
+
+def test_weights_needed_from_the_load_log(tmp_path) -> None:
+    # committed in bb522c0 (b13111, n_cpu_moe 35, ctx 130048)
+    log = (Path(__file__).resolve().parents[2] / "results" / "qwen4-35b-a3b-ple"
+           / "20261213-vram-gap-server-load.log").read_text()
+    facts = sw.parse_load_log(log)
+    assert facts.mapped_model_mib() == pytest.approx(10784.00 + 6806.00 + 272.81 + 20752.42)
+    main, engram = tmp_path / "m.gguf", tmp_path / "e.gguf_file"
+    main.write_bytes(b"x")
+    engram.write_bytes(b"y")
+    os.truncate(engram, 21760487616)                     # the engram's size (sparse)
+    need = sw.weights_needed_bytes(facts, (main, engram), (main,))
+    assert need is not None and abs(need / 2 ** 20 - 17862.8) < 1
+    assert sw.weights_needed_bytes(sw.LoadFacts(), (main,), (main,)) is None
+
+
+def test_gpu_side_pages_evicted() -> None:
+    """Scenario: GPU-side pages evicted (pressure run 20261213T213002Z)."""
+    h = hm.HostEvidence(fill=hm.RequestReads(
+        6_150_000_000, 0, 0, weights_size=24_720_000_000, weights_cached_before=24_430_000_000,
+        weights_cached_after=24_120_000_000, weights_needed=19_320_000_000))
+    assert _classified(h, host_budget_gib=20.0, stream_gib=3.0) == "ok"
+
+
+def test_unknown_cache_state() -> None:
+    """Scenario: Unknown cache state (reads alone decide)."""
+    h = hm.HostEvidence(fill=hm.RequestReads(4 * HGIB, 0, 0))
+    assert _classified(h, host_budget_gib=20.0, stream_gib=3.0) == "streaming"

@@ -24,10 +24,12 @@ from llamactl.cli_common import (
     model_files,
     make_projector,
     page_files,
+    weight_files,
 )
 from llamactl.core import results as results_store
 from llamactl.core import sweep as sw
 from llamactl.core.filler import CodeFiller
+from llamactl.core.hostmem import HostEvidence
 from llamactl.core.project import Projector
 
 
@@ -144,7 +146,21 @@ def host_note(r: sw.ArmResult) -> str | None:
         parts.append(f"page cache {h.file_gib:.1f} GiB")
     if h.memory_max is not None:
         parts.append(f"cap {h.memory_max / 1024 ** 3:.0f} GiB")
+    w = weights_cache_note(h)
+    if w:
+        parts.append(w)
     return "host: " + ", ".join(parts) if parts else None
+
+
+def weights_cache_note(h: HostEvidence) -> str | None:
+    """Weight files cached around the request with the most reads (the streaming rule)."""
+    reqs = [r for r in (h.speed, h.fill) if r is not None and r.weights_size is not None]
+    if not reqs:
+        return None
+    r = max(reqs, key=lambda x: x.read_bytes)
+    lo = min(r.weights_cached_before or 0, r.weights_cached_after or 0)
+    return (f"weights cached {lo / 1e9:.1f} of {(r.weights_size or 0) / 1e9:.1f} GB "
+            f"during the {r.read_bytes / 1e9:.1f} GB request")
 
 
 def concurrent_note(c: sw.ConcurrentReport) -> str:
@@ -385,6 +401,7 @@ def run(args: argparse.Namespace) -> int:
 
     opts.cold = bool(getattr(args, "cold", False))
     opts.page_files = page_files(ctx, main_gguf)
+    opts.weight_files = weight_files(ctx, main_gguf)
 
     try:
         env = sw.make_env(global_cfg=global_cfg, model=model, backend=backend, mode=mode,

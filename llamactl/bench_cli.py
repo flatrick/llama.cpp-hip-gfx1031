@@ -33,6 +33,7 @@ from llamactl.cli_common import (
     local_model,
     model_files,
     page_files,
+    weight_files,
     add_cold_arg,
 )
 from llamactl.core.hostmem import cached_bytes, drop_page_cache
@@ -222,6 +223,7 @@ def _run_server(args: argparse.Namespace, ctx: ModelContext, facts: ModelFacts) 
     opts = server_options(args, args.depths, ctx.global_cfg.stream_gb)
     opts.cold = bool(getattr(args, "cold", False))
     opts.page_files = page_files(ctx, facts.path)
+    opts.weight_files = weight_files(ctx, facts.path)
     reps = opts.effective_reps
     gpu = read_gpu_mem()
     print(f"{ctx.model.id} · {facts.name} · {ctx.backend}/{mode} · llama-server "

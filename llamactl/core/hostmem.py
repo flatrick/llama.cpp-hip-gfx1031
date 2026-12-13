@@ -17,7 +17,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -179,16 +179,67 @@ class Counters:
 @dataclass(frozen=True)
 class RequestReads:
     """Storage reads during one measured request, or a concurrent batch of
-    `requests` (then `read_bytes` is the batch total divided by N)."""
+    `requests` (then `read_bytes` is the batch total divided by N).
+
+    `weights_*`: page-cache bytes of the weight files (main GGUF, model_draft;
+    not shards) at the start and end of the request, their size, and
+    `weights_needed`: the part requests read (the mmap'd CPU-side weights from
+    the load log; the GPU-side part is read once at load and may leave the
+    cache at no cost). None when unknown.
+    """
     read_bytes: int
     majflt: int
     refault_file_pages: int
     requests: int = 1
     total_read_bytes: int | None = None  # the batch's summed delta (N > 1)
+    weights_size: int | None = None
+    weights_cached_before: int | None = None
+    weights_cached_after: int | None = None
+    weights_needed: int | None = None
 
     @property
     def read_gib(self) -> float:
         return self.read_bytes / GIB
+
+    @property
+    def weights_short(self) -> bool | None:
+        """Fewer weight bytes cached than requests read (weights_needed, else the
+        file size), by more than WEIGHTS_SHORT_TOLERANCE, at the start or end of
+        the request; None: unknown."""
+        need = self.weights_needed if self.weights_needed is not None else self.weights_size
+        if need is None or self.weights_cached_before is None or self.weights_cached_after is None:
+            return None
+        least = min(self.weights_cached_before, self.weights_cached_after)
+        return need - least > WEIGHTS_SHORT_TOLERANCE
+
+    def streams(self, stream_bytes: float) -> bool:
+        """More than stream_bytes read and the weights not fully cached. Reads
+        alone don't decide: lazy shard (engram) rows are read on every request
+        by design (design D8/D11). Unknown cache state falls back to reads only."""
+        return self.read_bytes > stream_bytes and self.weights_short is not False
+
+
+# Weight files this much below their size count as not fully cached. With free
+# RAM the main GGUF of qwen4-35b-a3b-ple stayed within 0.06 GB of its size
+# during a 103k-token fill (results/qwen4-35b-a3b-ple/20261213-task10.2-attribution-samples.txt).
+WEIGHTS_SHORT_TOLERANCE = GIB // 2
+
+WeightsProbe = Callable[[], "tuple[int, int] | None"]   # (cached, size) of the weight files
+
+
+def weights_probe(paths: Sequence[Path],
+                  cached: Callable[[Sequence[Path]], dict[str, int | None]]) -> WeightsProbe | None:
+    """A probe of the weight files' cached bytes and size; None without files."""
+    files = [p for p in paths if p.is_file()]
+    if not files:
+        return None
+    size = sum(p.stat().st_size for p in files)
+
+    def probe() -> tuple[int, int] | None:
+        got = cached(files)
+        vals = [got.get(str(p)) for p in files]
+        return None if any(v is None for v in vals) else (sum(v or 0 for v in vals), size)
+    return probe
 
 
 def request_reads(delta: Counters, n: int = 1) -> RequestReads:
@@ -220,6 +271,11 @@ class HostEvidence:
     def max_request_read_bytes(self) -> int | None:
         reads = [r.read_bytes for r in (self.speed, self.fill) if r is not None]
         return max(reads) if reads else None
+
+    def streaming_request(self, stream_bytes: float) -> RequestReads | None:
+        """The measured request (speed or fill) that streams weights, if any."""
+        return next((r for r in (self.speed, self.fill)
+                     if r is not None and r.streams(stream_bytes)), None)
 
 
 def _read_int(path: Path) -> int | None:
@@ -311,6 +367,9 @@ class HostMonitor:
         self._parent_oom0 = reader.parent_oom_kills()
         self._mark = reader.counters()
         self._last = self._mark
+        self.weights: WeightsProbe | None = None   # set by the caller (weight files)
+        self.weights_needed: int | None = None     # set after load (mmap'd CPU-side weights)
+        self._weights_mark: tuple[int, int] | None = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -353,10 +412,16 @@ class HostMonitor:
         return self._last
 
     def mark(self) -> None:
+        self._weights_mark = self.weights() if self.weights else None
         self._mark = self.counters()
 
     def since_mark(self, n: int = 1) -> RequestReads:
-        return request_reads(self.counters() - self._mark, n)
+        r = request_reads(self.counters() - self._mark, n)
+        after = self.weights() if self.weights else None
+        if self._weights_mark is not None and after is not None:
+            r = replace(r, weights_size=after[1], weights_cached_before=self._weights_mark[0],
+                        weights_cached_after=after[0], weights_needed=self.weights_needed)
+        return r
 
     def final(self) -> HostEvidence:
         """Stop sampling and read the run's totals. Call before the server stops:

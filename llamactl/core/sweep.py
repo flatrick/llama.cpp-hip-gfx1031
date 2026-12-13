@@ -57,6 +57,7 @@ from llamactl.core.hostmem import (
     RequestReads,
     ScopeSpec,
     cached_bytes,
+    weights_probe,
     cgroup_of,
     drop_page_cache,
     request_reads,
@@ -153,6 +154,23 @@ class LoadFacts:
         pinned `<backend>_Host` buffer (e.g. ROCm_Host) that n_cpu_moe experts use."""
         return sum(v for k, v in self.model_mib.items()
                    if k.upper().startswith("CPU") or k.endswith("_Host"))
+
+
+    def mapped_model_mib(self) -> float:
+        """Weights in CPU_Mapped buffers: file pages of mmap'd weights (shards included)."""
+        return sum(v for k, v in self.model_mib.items() if k.upper().startswith("CPU_MAPPED"))
+
+
+def weights_needed_bytes(facts: LoadFacts, page_files: Sequence[Path],
+                         weight_files: Sequence[Path]) -> int | None:
+    """Bytes of the weight files that requests read: the mmap'd CPU-side weights
+    minus the shards (their rows are CPU_Mapped too). None without CPU_Mapped buffers."""
+    mapped = facts.mapped_model_mib()
+    if mapped <= 0:
+        return None
+    weights = {str(p) for p in weight_files}
+    shards = sum(p.stat().st_size for p in page_files if str(p) not in weights and p.is_file())
+    return max(0, int(mapped * 1024 * 1024) - shards)
 
 
 def parse_load_log(text: str) -> LoadFacts:
@@ -546,13 +564,16 @@ class SweepOptions:
     fill_anchors: tuple[EditAnchor, ...] = ()  # code filler: ask the edit task instead
     thinking: str | None = None         # off | on | both; None sends no template kwargs
     # Host verdicts: resident memory above host_budget_gib is `ram-over`; a
-    # measured request reading more than stream_gib from storage is `streaming`.
+    # measured request reading more than stream_gib from storage while the
+    # weight files (weight_files: main GGUF, model_draft; not shards) are not
+    # fully cached is `streaming`.
     host_budget_gib: float | None = None
     stream_gib: float = 3.0
     allow_streaming: bool = False       # find: a `streaming` arm may win
     # Model file, shards, model_draft: dropped from the page cache before every
     # launch with `cold`; their cached bytes are recorded before every launch.
     page_files: tuple[Path, ...] = ()
+    weight_files: tuple[Path, ...] = ()
     cold: bool = False
 
     @property
@@ -835,6 +856,7 @@ def run_arm(
     try:
         try:
             monitor = env.host(info)
+            monitor.weights = weights_probe(opts.weight_files, env.cached)
             result.host = HostEvidence()
         except HostAbsent as exc:
             result.host_absent = str(exc)
@@ -860,6 +882,9 @@ def run_arm(
         result.granted_ctx = granted_ctx(env.http, port)
         result.slots = server_slots(env.http, port) or explicit_parallel(settings)
         result.facts = parse_load_log(env.logs(info))
+        if monitor is not None:
+            monitor.weights_needed = weights_needed_bytes(result.facts, opts.page_files,
+                                                          opts.weight_files)
         asked = explicit_parallel(settings)
         if asked is not None and result.slots is not None and result.slots != asked:
             result.error = (f"server runs {result.slots} slots, settings ask for "
@@ -932,8 +957,7 @@ def host_verdict(result: ArmResult, opts: SweepOptions) -> str | None:
     if (opts.host_budget_gib is not None and h.resident_gib is not None
             and h.resident_gib > opts.host_budget_gib):
         return "ram-over"
-    reads = h.max_request_read_bytes()
-    if reads is not None and reads > opts.stream_gib * GIB:
+    if h.streaming_request(opts.stream_gib * GIB) is not None:
         return "streaming"
     return None
 

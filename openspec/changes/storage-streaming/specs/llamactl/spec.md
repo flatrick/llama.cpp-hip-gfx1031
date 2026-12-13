@@ -110,12 +110,17 @@ Each launch in a scope SHALL record the cgroup's `memory.peak`, the largest samp
 - THEN the evidence records the bytes read from storage during each request separately from the load
 
 ### Requirement: Host verdicts
-An arm with host evidence SHALL be `ram-over` when its resident memory exceeds the host budget. It SHALL be `streaming` when any measured request (speed, fill or bench measure request) reads more than `stream_gb` from storage (global config, default 3.0 GiB). Load-time reads SHALL NOT count toward `streaming`.
+An arm with host evidence SHALL be `ram-over` when its resident memory exceeds the host budget. It SHALL be `streaming` when a measured request (speed, fill or bench measure request) reads more than `stream_gb` from storage (global config, default 3.0 GiB) while the weights that requests read are not fully cached (see "Weights cache check"). Load-time reads SHALL NOT count toward `streaming`.
 
 #### Scenario: Capped arm streams
-- GIVEN an arm whose 8k-token fill request read 6.9 GB from storage
+- GIVEN an arm whose 8k-token fill request read 6.9 GB from storage while the weight files were not fully cached
 - WHEN it is classified with `stream_gb = 3.0`
 - THEN its verdict is `streaming`
+
+#### Scenario: Shard reads with cached weights
+- GIVEN an arm whose 103k-token fill request read 5.92 GB from storage while the main GGUF stayed fully cached
+- WHEN it is classified with `stream_gb = 3.0`
+- THEN its verdict is not `streaming`
 
 #### Scenario: Engram reads with free RAM
 - GIVEN an arm whose requests read at most 1.14 GB each and whose load read 25 GB
@@ -125,6 +130,19 @@ An arm with host evidence SHALL be `ram-over` when its resident memory exceeds t
 #### Scenario: Invalid stream threshold
 - WHEN `configs/llamactl.toml` sets `stream_gb = 0` or a non-number
 - THEN loading the global config fails with an error naming `stream_gb`
+
+### Requirement: Weights cache check
+The weights that requests read SHALL be the load log's `CPU_Mapped` model buffers minus the shard bytes, or the size of the main GGUF and `model_draft` when the log has none. They SHALL count as not fully cached when the page-cache bytes of the main GGUF and `model_draft` are more than 0.5 GiB below that at the start or end of the request. When the cached bytes cannot be read, the reads alone SHALL decide.
+
+#### Scenario: GPU-side pages evicted
+- GIVEN a fill request that read 6.15 GB while the 24.72 GB main GGUF was cached at 24.12 GB and requests read 19.32 GB of it
+- WHEN the arm is classified with `stream_gb = 3.0`
+- THEN its verdict is not `streaming`
+
+#### Scenario: Unknown cache state
+- GIVEN a request that read 4 GiB and `fincore` could not read the weight files
+- WHEN the arm is classified with `stream_gb = 3.0`
+- THEN its verdict is `streaming`
 
 ### Requirement: RAM cap sweep axis
 `sweep ctx|moe|fit` SHALL accept `--ram-cap GIB...`. Each arm SHALL then run once per cap, in its scope with `MemoryMax` set to the cap and `MemorySwapMax=0`, labelled with the cap. An arm whose cgroup reports an `oom_kill` in `memory.events` SHALL be `fail` with an error naming the cap.
@@ -155,10 +173,10 @@ An arm with host evidence SHALL be `ram-over` when its resident memory exceeds t
 - THEN no file is dropped and the result records `page_cache: warm`
 
 ### Requirement: Host evidence in bench rows
-Each server-engine bench row SHALL report the server's resident host memory after its measure request and the bytes read from storage during that request, when the launch has host evidence. A row whose measure request reads more than `stream_gb` SHALL be marked `streaming`.
+Each server-engine bench row SHALL report the server's resident host memory after its measure request and the bytes read from storage during that request, when the launch has host evidence. A row whose measure request streams by the rule of "Host verdicts" SHALL be marked `streaming`.
 
 #### Scenario: Streaming depth
-- GIVEN a launch under a RAM cap where the measure request at depth 32768 reads 7.9 GB
+- GIVEN a launch under a RAM cap where the measure request at depth 32768 reads 7.9 GB while the weight files are not fully cached
 - WHEN the row is built with `stream_gb = 3.0`
 - THEN the row is marked `streaming` and shows the read bytes
 

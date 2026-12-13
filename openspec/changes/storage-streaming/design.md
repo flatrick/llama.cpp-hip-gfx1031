@@ -282,10 +282,22 @@ the result so far, and `find_cli` prints the host reason. With
 
 ## Risks / Trade-offs
 
-- **[Large fills read many engram rows even with free RAM]** → The 3 GiB
-  threshold comes from 8k-token requests. Before the default is fixed, run one
-  fill at 80% of 130048 tokens, cold, with free RAM, and check its
-  `read_bytes`. `stream_gb` stays configurable.
+- **[Large fills read many engram rows even with free RAM]** → Measured
+  (task 10.2, 2026-12-13): a cold 103k-token fill read 5.92 GB with free RAM,
+  above 3 GiB. 5 s samples showed the main GGUF fully cached throughout; the
+  reads (and 1.4 GB of refaults) were engram rows. Raw reads and refaults both
+  misjudge this, and `fadvise` drops cause no refaults (tested). Decision (user,
+  2026-12-13): `streaming` needs reads above `stream_gb` **and** the weight
+  files' cached bytes more than 0.5 GiB below the mmap'd CPU-side weights
+  (`CPU_Mapped` buffers minus shards) at the start or end of the request. The
+  file size is not the bar: its GPU-side part is read once at load and may be
+  evicted at no cost. A run with a 5 GB helper process holding RAM confirmed
+  it: the file was 0.56 GiB short, which a file-size bar would have called
+  `streaming`; the CPU-side bar (19.32 GB) did not. Blind spot: CPU-side pages
+  evicted while GPU-side pages stay cached would go unflagged; per-tensor
+  `mincore` would close it. `stream_gb` stays 3.0. Evidence:
+  `results/qwen4-35b-a3b-ple/20261213-task10.2-attribution-*`,
+  `20261213-pressure-*`, `20261213-refault-fadvise-test.py`.
 - **[No user manager (SSH without lingering, CI)]** → `systemd-run --user`
   fails; launches run unscoped with the reason. Tests never call it.
 - **[A scope for each launch]** → `systemd-run` costs a few hundred ms, small

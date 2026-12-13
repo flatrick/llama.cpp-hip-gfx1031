@@ -11,7 +11,8 @@ slots = 4                     # parallel slots `sweep slots` tests when --slots 
 ram_reserve_gb = 4.0          # host RAM to leave for other processes;
                               # host budget = MemAvailable now - ram_reserve_gb
 stream_gb = 3.0               # a measured request reading more than this (GiB)
-                              # from storage marks the arm `streaming`
+                              # from storage, while the model's CPU-side weights
+                              # are not fully cached, marks the arm `streaming`
 
 # Cache mounts (defaults shown; uncomment to override)
 # hf_cache = "~/.cache/huggingface"
