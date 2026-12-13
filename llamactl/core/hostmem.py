@@ -215,7 +215,7 @@ class RequestReads:
     def streams(self, stream_bytes: float) -> bool:
         """More than stream_bytes read and the weights not fully cached. Reads
         alone don't decide: lazy shard (engram) rows are read on every request
-        by design (design D8/D11). Unknown cache state falls back to reads only."""
+        by design (design D12). Unknown cache state falls back to reads only."""
         return self.read_bytes > stream_bytes and self.weights_short is not False
 
 

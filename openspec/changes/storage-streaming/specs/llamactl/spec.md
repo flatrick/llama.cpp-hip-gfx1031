@@ -15,7 +15,7 @@
 - THEN its verdict is `ram-over`, and an arm that also exceeds the VRAM budget is `over`
 
 ### Requirement: Plan reports margins for unprojected memory
-`llamactl plan` SHALL add and print a margin for memory `llama-fit-params` cannot project: a speculative/MTP draft context when `spec_type` or `model_draft` is set, a vision projector when one is present and `no_mmproj` is not set, and the MoE expert cache (`moe_cache_mib` MiB) when `moe_cache_mib` > 0; `--extra` SHALL replace the margins.
+`llamactl plan` SHALL add and print a margin for memory `llama-fit-params` cannot project: a draft context when `model_draft` or a non-MTP `spec_type` is set, VRAM growth during requests when `spec_type = "draft-mtp"`, a vision projector when one is present and `no_mmproj` is not set, and the MoE expert cache (`moe_cache_mib` MiB) when `moe_cache_mib` > 0. `--extra` SHALL replace the margins.
 
 #### Scenario: MTP margin changes the answer
 - WHEN the same MoE model is planned with and without `spec_type = "draft-mtp"`
@@ -79,6 +79,14 @@ For the measured engram config, the VRAM `plan` projects, including its margins,
 #### Scenario: Engram config is not under-projected
 - WHEN `plan qwen4-35b-a3b-ple` runs with `n_cpu_moe = 35` and `ctx_size = 130048` on build b13111
 - THEN the projected GPU total including margins is at least 10.95 GiB
+
+### Requirement: Projection includes the MTP draft context
+For `spec_type = "draft-mtp"` without `model_draft`, every projection SHALL include the MTP draft context (draft KV, draft compute and `h_nextn`), computed from the GGUF and the row's settings, and `plan` SHALL print it as `draft` in the row. `--extra` SHALL NOT replace it.
+
+#### Scenario: Draft shown per row
+- GIVEN a fit-params breakdown of 5700 + 1760 + 1524 MiB and a computed draft context of 1549 MiB
+- WHEN `plan` prints the row with a 0.75 GiB margin
+- THEN the row shows `draft 1.51` and a GPU total of 11.04 GiB
 
 ### Requirement: Launches run in a cgroup scope
 On native launches, each server that `sweep`, `bench` (server engine) and `find` start SHALL run in its own transient user scope (`systemd-run --user --scope`) so that its memory and I/O can be read from its cgroup. When the scope or its memory controller is unavailable, or the launch is a container, the launch SHALL proceed without host evidence and the result SHALL record why.

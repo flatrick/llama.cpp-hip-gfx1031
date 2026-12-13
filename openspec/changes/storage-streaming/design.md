@@ -128,6 +128,8 @@ bytes read during that request (`read_bytes`), its major faults and its
   refaulted 261944 pages (~1 GiB) on its first request.
 - **Why per process, not `/proc/diskstats`:** other processes write and read
   the same disk.
+- **Reads alone are not the verdict:** `streaming` also needs the weights
+  cache check of D12; shard rows are read per request by design.
 
 ### D5. Verdicts and options
 
@@ -279,6 +281,29 @@ the result so far, and `find_cli` prints the host reason. With
 - **Why stop:** each MoE up-step moves expert layers to the CPU. With
   `load_mode = "none"` that adds resident memory; with mmap it adds streamed
   pages. Neither helps a host verdict.
+
+### D12. `streaming` needs uncached CPU-side weights
+
+Decided 2026-12-13 after task 10.2 (evidence and rejected alternatives: Risks,
+first bullet). A measured request is `streaming` when it reads more than
+`stream_gb` **and** the weight files (main GGUF, `model_draft`; not shards) are
+not fully cached at its start or end.
+
+- `HostMonitor.mark()` / `since_mark()` read the weight files' cached bytes
+  with `fincore` (`weights_probe`), next to the I/O counters.
+- The bar is the weights requests read: the load log's `CPU_Mapped` model
+  buffers minus the shard bytes (`weights_needed_bytes`), not the file size.
+  The GPU-side part of the file is read once at load and may leave the cache
+  at no cost. Without `CPU_Mapped` lines the file size is the bar.
+- Not fully cached = more than 0.5 GiB below the bar
+  (`WEIGHTS_SHORT_TOLERANCE`).
+- If `fincore` cannot read the files, the reads alone decide.
+- **Rejected:** refaults instead of reads (they count engram re-reads and
+  undercount re-reads after eviction); a larger `stream_gb` (engram reads grow
+  with prompt length); per-tensor `mincore` (closes the blind spot below, but
+  much more code).
+- **Blind spot:** CPU-side pages evicted while GPU-side pages stay cached keep
+  the total above the bar; such streaming goes unflagged.
 
 ## Risks / Trade-offs
 
