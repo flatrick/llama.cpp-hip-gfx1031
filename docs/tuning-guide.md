@@ -509,7 +509,7 @@ On `qwen4-35b-a3b-ple` (b13111, ctx 130048, ubatch 2048) that is 1549 MiB
 against 1546.5 MiB in the load log. The compute coefficients are fitted on
 that model only. On top, `plan` adds +0.75 GiB because VRAM grew another
 0.64–0.68 GiB during an 8.7k-token request (source not identified). Evidence
-and the fit: design D8 of `openspec/changes/storage-streaming/` and
+and the fit: design D8 of `openspec/changes/archive/2026-12-13-storage-streaming/` and
 `results/qwen4-35b-a3b-ple/20261213-draft-fit-*.log`.
 
 ### `no_mmproj` (`--no-mmproj`)
