@@ -24,6 +24,47 @@ def test_parse_real_breakdown() -> None:
     assert p.gpu_self_gib == pytest.approx(9166 / 1024)
 
 
+def test_parse_host_columns() -> None:
+    p = pj.parse_breakdown(REAL)
+    assert (p.host_model, p.host_context, p.host_compute) == (17375, 0, 80)
+
+
+def _host(model: int, ctx: int, comp: int) -> pj.Projection:
+    return pj.Projection("ROCm0", 12272, 9000, 8000, 500, 500, model + ctx + comp,
+                         model, ctx, comp)
+
+
+@pytest.mark.parametrize("mode", [None, "auto", "mmap"])
+def test_mmap_weights_are_streamed(mode) -> None:
+    """Scenario: mmap weights are streamed."""
+    settings = {} if mode is None else {"load_mode": mode}
+    assert pj.host_split(_host(18000, 200, 300), settings) == (500, 18000)
+
+
+def test_pinned_weights_are_resident() -> None:
+    """Scenario: Pinned weights are resident."""
+    assert pj.host_split(_host(18000, 200, 300), {"load_mode": "none"}) == (18500, 0)
+
+
+# b13111, llama-fit-params on qwen4-35b-a3b-ple with the engram (design.md):
+# `Host | 38824 = 38615 + 0 + 209`; the engram file is 21760487616 B.
+B13111_HOST = "| - ROCm0 (RX 6700 XT) | 12272 = 11000 + ( 8970 = 5134 + 1754 + 2080) + 0 |\n" \
+              "| - Host | 38824 = 38615 + 0 + 209 |\n"
+ENGRAM_BYTES = 21760487616
+
+
+def test_engram_is_streamed() -> None:
+    """Scenario: Engram is streamed (in every load mode; the Host model column
+    already includes it)."""
+    p = pj.parse_breakdown(B13111_HOST)
+    shard_mib = ENGRAM_BYTES / 1024 ** 2
+    resident, streamed = pj.host_split(p, {"load_mode": "none"}, ENGRAM_BYTES)
+    assert streamed == pytest.approx(shard_mib)
+    assert resident == pytest.approx(209 + 38615 - shard_mib)
+    resident, streamed = pj.host_split(p, {"load_mode": "mmap"}, ENGRAM_BYTES)
+    assert (resident, streamed) == (209, 38615)
+
+
 def test_parse_vulkan_device_without_description() -> None:
     text = ("| - Vulkan0 | 12272 = 11000 + ( 5000 = 4000 + 600 + 400) + 0 |\n"
             "| - Host | 100 = 90 + 0 + 10 |\n")
@@ -44,6 +85,11 @@ def test_projection_argv_keeps_only_memory_keys() -> None:
     argv = pj.projection_argv(s)
     assert argv == ["--ctx-size", "65536", "--n-cpu-moe", "30", "--cache-type-k", "q8_0",
                     "--flash-attn", "on"]
+
+
+def test_unprojected_detects_moe_cache() -> None:
+    assert pj.unprojected({"moe_cache_mib": 1024}) == ["moe_cache_mib"]
+    assert pj.unprojected({"moe_cache_mib": 0}) == []
 
 
 def test_unprojected_detects_spec_and_draft() -> None:

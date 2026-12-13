@@ -12,7 +12,8 @@ state + compute buffers. One call takes ~0.3 s, so searches over n_cpu_moe and
 context are cheap.
 
 Not included (llama-fit-params has no flags for them): a speculative draft /
-MTP context (`spec_type`, `model_draft`) and a vision projector (mmproj).
+MTP context (`spec_type`, `model_draft`), a vision projector (mmproj) and the
+MoE expert cache (`moe_cache_mib`).
 Callers add a margin for those and confirm with a measured sweep.
 """
 from __future__ import annotations
@@ -59,6 +60,11 @@ class Projection:
     gpu_context: int
     gpu_compute: int
     host_self: int
+    # Host row columns: weights kept on the CPU (incl. any shard), host KV and
+    # recurrent state, host compute buffers.
+    host_model: int = 0
+    host_context: int = 0
+    host_compute: int = 0
 
     @property
     def gpu_self_gib(self) -> float:
@@ -89,7 +95,34 @@ def parse_breakdown(text: str) -> Projection:
         gpu_context=int(gpu.group("ctx")),
         gpu_compute=int(gpu.group("comp")),
         host_self=int(host.group("self")) if host else 0,
+        host_model=int(host.group("model")) if host else 0,
+        host_context=int(host.group("ctx")) if host else 0,
+        host_compute=int(host.group("comp")) if host else 0,
     )
+
+
+# load_mode values whose CPU-side weights are file-backed mmap pages the kernel
+# may drop and read back (llama-server: "auto: mmap, unless a device does not
+# support it"). Any other mode (none, dio) copies them into anonymous memory.
+MMAP_LOAD_MODES: tuple[str | None, ...] = (None, "auto", "mmap")
+
+
+def host_split(p: Projection, settings: dict[str, Any],
+               shard_bytes: int = 0) -> tuple[float, float]:
+    """Host memory (MiB) as (resident, streamed).
+
+    Resident memory (anon + shmem: host KV, compute, pinned weights) must fit
+    in RAM; streamed memory (file-backed weights, lazy shards) may exceed it at
+    a speed cost. The Host model column already includes the shards (checked on
+    b13111: 38615 MiB with a 20752 MiB engram), so they are subtracted from
+    pinned weights, not added.
+    """
+    shards = shard_bytes / (1024 * 1024)
+    resident = float(p.host_context + p.host_compute)
+    if settings.get("load_mode") in MMAP_LOAD_MODES:
+        return resident, float(p.host_model)
+    pinned = max(0.0, p.host_model - shards)
+    return resident + pinned, p.host_model - pinned
 
 
 def projection_argv(settings: dict[str, Any]) -> list[str]:
@@ -99,7 +132,16 @@ def projection_argv(settings: dict[str, Any]) -> list[str]:
 def unprojected(settings: dict[str, Any]) -> list[str]:
     """Settings present that add memory llama-fit-params cannot account for."""
     out = [k for k in UNPROJECTED_KEYS if settings.get(k) not in (None, False, "none")]
+    if moe_cache_mib(settings) > 0:
+        out.append("moe_cache_mib")
     return out
+
+
+def moe_cache_mib(settings: dict[str, Any]) -> int:
+    """`--moe-cache-mib N`: a GPU cache for the MoE experts kept on the CPU
+    (llama-server b13111, default 0). llama-fit-params does not count it."""
+    v = settings.get("moe_cache_mib")
+    return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
 
 
 Runner = Callable[[list[str], dict[str, str]], str]
