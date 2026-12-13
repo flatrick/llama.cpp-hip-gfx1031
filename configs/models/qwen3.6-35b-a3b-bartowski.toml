@@ -24,7 +24,7 @@ repeat_penalty = 1.0
 [backends.rocm]
 cache_type_k = "q8_0"
 cache_type_v = "q8_0"
-load_mode = "none"
+load_mode = "mmap"
 
 [backends.vulkan]
 cache_type_k = "q8_0"
