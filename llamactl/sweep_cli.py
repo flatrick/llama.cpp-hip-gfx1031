@@ -398,7 +398,7 @@ def run(args: argparse.Namespace) -> int:
     print(f"page cache: {opts.page_cache}"
           + (" (model files dropped before every launch)" if opts.cold else ""))
     print("VRAM/GTT = this server's own allocation; proj = llama-fit-params projection "
-          "(excludes MTP/mmproj); free = whole GPU after load;\n"
+          "(+ computed MTP draft context; excludes mmproj); free = whole GPU after load;\n"
           "RAM = resident host memory of the server's cgroup (anon + shmem, GiB); "
           "rd GB = most bytes one measured request read from storage (load excluded);\n"
           "slots = as the server reports them; ctx = context per slot (/props);\n"

@@ -41,6 +41,7 @@ from llamactl.core.project import (
     fits,
     max_ctx,
     host_split,
+    is_mtp,
     min_n_cpu_moe,
     moe_cache_mib,
     unprojected,
@@ -48,7 +49,10 @@ from llamactl.core.project import (
 
 DEFAULT_CTXS = (32768, 65536, 131072, 262144)
 # Measured margins for memory llama-fit-params does not project (GiB).
-MTP_MARGIN_GIB = 0.75     # server logged 661 MiB MTP context on Qwen3.6-35B-A3B-MTP
+MTP_MARGIN_GIB = 0.75     # separate draft model (model_draft) or a non-MTP spec_type
+# VRAM grew 0.64-0.68 GiB during an 8.7k-token request on qwen4-35b-a3b-ple with
+# MTP, in both load modes; source not identified (design D8).
+REQUEST_GROWTH_GIB = 0.75
 MMPROJ_MARGIN_GIB = 1.10  # a 9B model's projector measured 1.095 GiB (more than its file)
 
 
@@ -75,9 +79,15 @@ def _gib(mib: float) -> float:
 def projection_margin(settings: dict[str, Any], gguf: Path) -> tuple[float, list[str]]:
     notes: list[str] = []
     margin = 0.0
-    if "spec_type" in unprojected(settings) or "model_draft" in unprojected(settings):
+    if is_mtp(settings):
+        margin += REQUEST_GROWTH_GIB
+        notes.append("MTP draft context (draft KV + compute + h_nextn) computed per row, "
+                     "included in GPU GiB")
+        notes.append(f"+{REQUEST_GROWTH_GIB:.2f} GiB for VRAM growth during requests "
+                     "(measured with MTP)")
+    elif "spec_type" in unprojected(settings) or "model_draft" in unprojected(settings):
         margin += MTP_MARGIN_GIB
-        notes.append(f"+{MTP_MARGIN_GIB:.2f} GiB for the speculative/MTP draft context")
+        notes.append(f"+{MTP_MARGIN_GIB:.2f} GiB for the speculative draft context")
     cache_mib = moe_cache_mib(settings)
     if cache_mib:
         margin += cache_mib / 1024
@@ -120,7 +130,8 @@ def _row(p: Projection, extra_gib: float, host: HostCheck,
     res, streamed = host.split(p, settings)
     mark = "  ram-over" if host.ram_over(p, settings) else ""
     return (f"{_gib(p.gpu_self) + extra_gib:>8.2f}  "
-            f"({_gib(p.gpu_model):.2f} + {_gib(p.gpu_context):.2f} + {_gib(p.gpu_compute):.2f})"
+            f"({_gib(p.gpu_model):.2f} + {_gib(p.gpu_context):.2f} + {_gib(p.gpu_compute):.2f}"
+            + (f" + draft {_gib(p.gpu_draft):.2f}" if p.gpu_draft else "") + ")"
             f"{res:>9.2f}{streamed:>9.2f}{mark}")
 
 
@@ -217,7 +228,7 @@ def _plan_moe(args: argparse.Namespace, model_id: str, proj: Projector, settings
     variants = _cache_variants(settings, args.cache)
     print(f"\nexperts in VRAM vs context — smallest n_cpu_moe that fits "
           f"(0 = all experts on GPU, {n_layers} = all on CPU):")
-    print(f"{'KV':>6}{'ctx':>9}{'n_cpu_moe':>11}{'GPU GiB':>10}  (model + ctx + compute)"
+    print(f"{'KV':>6}{'ctx':>9}{'n_cpu_moe':>11}{'GPU GiB':>10}  (model + ctx + compute [+ draft])"
           f"{HOST_HEADER}")
     best: dict[int, int] = {}
     ram_over: dict[int, bool] = {}

@@ -185,3 +185,11 @@ def test_extra_replaces_moe_cache_margin(monkeypatch, tmp_path, capsys) -> None:
     plan_cli.run(_args(tmp_path, ctx=[65536], extra=0.5, no_save=True))
     out = capsys.readouterr().out
     assert "+0.50 GiB margin (--extra)" in out and "MoE expert cache" not in out
+
+
+def test_plan_row_shows_the_mtp_draft() -> None:
+    from llamactl.core.project import Projection
+    from llamactl.plan_cli import HostCheck, _row
+    p = Projection("ROCm0", 12272, 8985 + 1549, 5700, 1760, 1524, 0, gpu_draft=1549)
+    row = _row(p, 0.75, HostCheck({}, 0, None))
+    assert "(5.57 + 1.72 + 1.49 + draft 1.51)" in row and row.split()[0] == "11.04"

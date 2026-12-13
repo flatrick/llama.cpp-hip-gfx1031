@@ -13,18 +13,21 @@ context are cheap.
 
 Not included (llama-fit-params has no flags for them): a speculative draft /
 MTP context (`spec_type`, `model_draft`), a vision projector (mmproj) and the
-MoE expert cache (`moe_cache_mib`).
-Callers add a margin for those and confirm with a measured sweep.
+MoE expert cache (`moe_cache_mib`). `Projector.project` adds an MTP draft
+context computed from the GGUF and the settings (`gpu_draft`); callers add a
+margin for the rest and confirm with a measured sweep.
 """
 from __future__ import annotations
 
 import re
+import struct
 import subprocess
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from llamactl.core.gguf import read_gguf_metadata
 from llamactl.core.lifecycle import native_rocm_env
 from llamactl.core.mapper import to_argv
 
@@ -65,6 +68,8 @@ class Projection:
     host_model: int = 0
     host_context: int = 0
     host_compute: int = 0
+    # MTP draft context added to gpu_self by Projector (llama-fit-params can't see it).
+    gpu_draft: int = 0
 
     @property
     def gpu_self_gib(self) -> float:
@@ -144,6 +149,73 @@ def moe_cache_mib(settings: dict[str, Any]) -> int:
     return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
 
 
+# ── MTP draft context ─────────────────────────────────────────────────────────
+# llama-fit-params rejects --spec-type (b13111), so the MTP draft context is
+# computed here. Measured on qwen4-35b-a3b-ple (b13111; design D8, load logs
+# results/qwen4-35b-a3b-ple/20261213-draft-fit-*.log): draft KV = ctx × one
+# attention layer's K+V (+ its compressed cache), compute ≈ ubatch × (A + B·ctx)
+# MiB, h_nextn = n_embd × hyper-connections × batch × 4 B. A and B are fitted
+# on that one model; other MTP models use them as an assumption.
+DRAFT_COMPUTE_A_MIB = 0.1439       # per ubatch token
+DRAFT_COMPUTE_B_MIB = 3.035e-6     # per ubatch token per context token
+MTP_FALLBACK_MIB = 768             # GGUF without MTP dimensions: the old fixed margin
+_MIB = 1024 * 1024
+_KV_TYPE_BYTES = {"f32": 4.0, "f16": 2.0, "bf16": 2.0, "q8_0": 34 / 32, "q5_1": 24 / 32,
+                  "q5_0": 22 / 32, "q4_1": 20 / 32, "q4_0": 18 / 32, "iq4_nl": 18 / 32}
+
+
+@dataclass(frozen=True)
+class MtpDims:
+    """Dimensions of the MTP (nextn) layer that size its draft context."""
+    n_head_kv: int
+    key_length: int
+    value_length: int
+    compress_ratio: int   # 0: no compressed KV cache
+    n_embd: int
+    hc_count: int         # hyper-connections (1 when the model has none)
+
+
+def mtp_dims(meta: dict[str, Any]) -> MtpDims | None:
+    """MtpDims from GGUF metadata; None for a model without MTP layers."""
+    arch = meta.get("general.architecture")
+
+    def g(key: str) -> Any:
+        v = meta.get(f"{arch}.{key}")
+        return v[-1] if isinstance(v, list) and v else v   # per-layer: the last (nextn) layer
+
+    if not g("nextn_predict_layers") or not g("embedding_length"):
+        return None
+    n_embd, heads = int(g("embedding_length")), int(g("attention.head_count") or 0)
+    kv = int(g("attention.head_count_kv") or heads)
+    if not kv or not heads:
+        return None
+    k = int(g("attention.key_length") or n_embd // heads)
+    return MtpDims(kv, k, int(g("attention.value_length") or k),
+                   int(g("attention.compress_ratios") or 0), n_embd,
+                   int(g("hyper_connection.count") or 1))
+
+
+def is_mtp(settings: dict[str, Any]) -> bool:
+    """An MTP draft (spec_type draft-mtp) on the model itself, not a separate draft model."""
+    return "mtp" in str(settings.get("spec_type") or "") and not settings.get("model_draft")
+
+
+def mtp_draft_mib(settings: dict[str, Any], dims: MtpDims) -> float:
+    """VRAM of the MTP draft context: draft KV + draft compute + h_nextn (MiB)."""
+    ctx = int(settings.get("ctx_size") or 4096)
+    batch = int(settings.get("batch_size") or 2048)
+    ub = min(int(settings.get("ubatch_size") or 512), batch)
+    kb = _KV_TYPE_BYTES.get(str(settings.get("cache_type_k_draft") or "f16"), 2.0)
+    vb = _KV_TYPE_BYTES.get(str(settings.get("cache_type_v_draft") or "f16"), 2.0)
+    per_token = dims.n_head_kv * (dims.key_length * kb + dims.value_length * vb)
+    if dims.compress_ratio > 0:
+        per_token *= 1 + 1 / dims.compress_ratio
+    kv = ctx * per_token / _MIB
+    compute = ub * (DRAFT_COMPUTE_A_MIB + DRAFT_COMPUTE_B_MIB * ctx)
+    h_nextn = dims.n_embd * dims.hc_count * batch * 4 / _MIB
+    return kv + compute + h_nextn
+
+
 Runner = Callable[[list[str], dict[str, str]], str]
 
 
@@ -158,8 +230,11 @@ class Projector:
     """Memoised llama-fit-params calls for one model: its main file plus any
     extra shards (e.g. an engram), which are identity, not a memory setting."""
 
+    _UNREAD = object()
+
     def __init__(self, binary: str, gguf: Path, *, shards: Sequence[Path] = (),
-                 backend: str = "rocm", runner: Runner = _default_runner) -> None:
+                 backend: str = "rocm", runner: Runner = _default_runner,
+                 mtp: MtpDims | None | object = _UNREAD) -> None:
         self.binary = binary
         self.gguf = gguf
         self.model_args = ["-m", str(gguf)]
@@ -169,6 +244,23 @@ class Projector:
         self.env = native_rocm_env(binary) if backend == "rocm" else {}
         self.calls = 0
         self._cache: dict[tuple[str, ...], Projection] = {}
+        self._mtp = mtp
+
+    def mtp_dims(self) -> MtpDims | None:
+        """The model's MTP dimensions, read from the GGUF once (None: unreadable or no MTP)."""
+        if self._mtp is Projector._UNREAD:
+            try:
+                self._mtp = mtp_dims(read_gguf_metadata(self.gguf))
+            except (OSError, ValueError, UnicodeDecodeError, struct.error):
+                self._mtp = None
+        return self._mtp if isinstance(self._mtp, MtpDims) else None
+
+    def draft_mib(self, settings: dict[str, Any]) -> int:
+        """MTP draft context for these settings; 0 without an MTP draft."""
+        if not is_mtp(settings):
+            return 0
+        dims = self.mtp_dims()
+        return round(mtp_draft_mib(settings, dims)) if dims else MTP_FALLBACK_MIB
 
     def project(self, settings: dict[str, Any]) -> Projection:
         args = projection_argv(settings)
@@ -177,7 +269,9 @@ class Projector:
             cmd = [self.binary, *self.model_args, *args, "-fit", "off", "-lv", "4"]
             self.calls += 1
             self._cache[key] = parse_breakdown(self.runner(cmd, self.env))
-        return self._cache[key]
+        p = self._cache[key]
+        draft = self.draft_mib(settings)
+        return replace(p, gpu_self=p.gpu_self + draft, gpu_draft=draft) if draft else p
 
 
 # ── searches ──────────────────────────────────────────────────────────────────
