@@ -5,7 +5,7 @@ per label (a re-run replaces an earlier one), groups the repeats r1, r2, ... of
 each condition and prints a Markdown table.
 
 Usage (repo root):
-  python docs/probes/stream_summary.py qwen4-35b-a3b-dld
+  python docs/probes/stream_summary.py qwen4-35b-a3b-ple
 """
 from __future__ import annotations
 
@@ -73,7 +73,7 @@ def cell(vals: list[float], fmt: str) -> str:
 
 
 def main() -> int:
-    model = sys.argv[1] if len(sys.argv) > 1 else "qwen4-35b-a3b-dld"
+    model = sys.argv[1] if len(sys.argv) > 1 else "qwen4-35b-a3b-ple"
     groups = load(model)
     conds = list(groups)
     print("| metric | " + " | ".join(f"{c} (n={len(groups[c])})" for c in conds) + " |")

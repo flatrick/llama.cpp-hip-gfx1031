@@ -11,10 +11,12 @@ only, so it cannot say whether a config fits in RAM, how much RAM it pins, or
 how much speed it loses when RAM is short. It also cannot see the streaming:
 like a GTT spill, it shows up only as lower tok/s.
 
-**Measured (qwen4-35b-a3b-dld, b13111, `n_cpu_moe 35`, ctx 130048, 3 repeats
-each).** Results are committed on branch `model-path-and-shards`, commit
-`4c716ca`, as `results/qwen4-35b-a3b-dld/*-probe-stream-*-r{1,2,3}.json`.
-Regenerate the table with `python docs/probes/stream_summary.py qwen4-35b-a3b-dld`
+**Measured (`qwen4-35b-a3b-ple`, b13111, `n_cpu_moe 35`, ctx 130048, 3
+repeats each).** Results:
+`results/qwen4-35b-a3b-ple/*-probe-stream-*-r{1,2,3}.json`. They were first
+committed in `4c716ca` (branch `model-path-and-shards`) under the config's
+former id, `qwen4-35b-a3b-dld`.
+Regenerate the table with `python docs/probes/stream_summary.py qwen4-35b-a3b-ple`
 (probe: `docs/probes/stream_probe.py`). Values are medians.
 
 | | mmap | none | mmap, 16 GiB cap | mmap, 8 GiB cap |
