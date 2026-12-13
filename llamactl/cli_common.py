@@ -127,12 +127,15 @@ def live_budget(args: argparse.Namespace, global_cfg: GlobalConfig) -> Budget:
 
 
 def local_model(ctx: ModelContext) -> ModelFacts:
-    path = resolve_gguf_path(ctx.model.hf, ctx.global_cfg)
+    hf = ctx.model.hf
+    if hf is None:
+        raise CliError(f"{ctx.model.path}: no 'hf' spec to look up in the caches")
+    path = resolve_gguf_path(hf, ctx.global_cfg)
     if path is None:
         raise CliError(
-            f"{ctx.model.hf} is not downloaded (looked in {ctx.global_cfg.llama_cache} and "
+            f"{hf} is not downloaded (looked in {ctx.global_cfg.llama_cache} and "
             f"{ctx.global_cfg.hf_cache}); start it once with run.py or "
-            f"`llama-server -hf {ctx.model.hf}` to fetch it"
+            f"`llama-server -hf {hf}` to fetch it"
         )
     try:
         return model_facts(path)

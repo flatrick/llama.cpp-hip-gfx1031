@@ -47,6 +47,9 @@ def test_load_model_parses_all_sections(tmp_path: Path) -> None:
     assert model.id == "test-model"
     assert model.name == "Test Model"
     assert model.hf == "org/test-GGUF:Q5_K_M"
+    assert model.fixed == {"hf": "org/test-GGUF:Q5_K_M"}
+    assert model.model_path is None
+    assert model.shards == []
     assert model.settings == {"ctx_size": 4096, "flash_attn": "on"}
     assert model.backends == {"rocm": {"cache_type_k": "q8_0"}}
     assert model.presets == {"fast": {"temp": 0.3}}
@@ -250,7 +253,7 @@ def test_build_model_config_from_plain_dict(tmp_path):
 
 def test_resolve_settings_returns_deep_copy():
     mc = ModelConfig(
-        id="m", name="M", hf="org/m:f",
+        id="m", name="M", fixed={"hf": "org/m:f"},
         settings={"stop": ["</s>"], "ctx_size": 4096},
         backends={}, presets={}, images={}, path=__import__("pathlib").Path("/x/m.toml"),
     )
@@ -295,3 +298,23 @@ def test_expand_home_leaves_other_values(home_u, value: str) -> None:
 
 def test_expand_home_keeps_non_strings(home_u) -> None:
     assert expand_home({"n": 4096, "on": True, "x": 0.5}) == {"n": 4096, "on": True, "x": 0.5}
+
+
+# ── fixed top-level keys ──────────────────────────────────────────────────────
+
+def test_model_and_shard_config_fixed_keys(tmp_path: Path) -> None:
+    mc = _build_model_config(
+        {"name": "E", "model": "/m/a.gguf", "shard": "/e/ple.gguf_file",
+         "settings": {"ctx_size": 4096}, "images": {"rocm": "img"}},
+        tmp_path / "e.toml")
+    assert mc.fixed == {"model": "/m/a.gguf", "shard": "/e/ple.gguf_file"}
+    assert mc.model_path == Path("/m/a.gguf")
+    assert mc.hf is None
+    assert mc.shards == [Path("/e/ple.gguf_file")]
+
+
+@pytest.mark.parametrize("shard", ["/e/a.gguf_file,/e/b.gguf_file",
+                                   ["/e/a.gguf_file", "/e/b.gguf_file"]])
+def test_shards_from_string_or_list(tmp_path: Path, shard) -> None:
+    mc = _build_model_config({"model": "/m/a.gguf", "shard": shard}, tmp_path / "e.toml")
+    assert mc.shards == [Path("/e/a.gguf_file"), Path("/e/b.gguf_file")]

@@ -28,7 +28,7 @@ def _runner(cmd: list[str], env: dict[str, str]) -> str:
 
 def _setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, settings: dict[str, Any],
            moe: bool) -> None:
-    model = ModelConfig(id="m", name="M", hf="o/r:Q", settings=settings, backends={},
+    model = ModelConfig(id="m", name="M", fixed={"hf": "o/r:Q"}, settings=settings, backends={},
                         presets={}, images={}, path=tmp_path / "m.toml")
     gguf = tmp_path / "m.gguf"
     gguf.write_bytes(b"GGUF")

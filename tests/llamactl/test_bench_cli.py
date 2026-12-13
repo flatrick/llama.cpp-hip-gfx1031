@@ -26,7 +26,7 @@ def _row(test: str, depth: int, ncmoe: int, tps: float) -> bn.BenchRow:
 
 def _setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, settings: dict[str, Any],
            captured: dict[str, Any]) -> None:
-    model = ModelConfig(id="m", name="M", hf="o/r:Q", settings=settings, backends={},
+    model = ModelConfig(id="m", name="M", fixed={"hf": "o/r:Q"}, settings=settings, backends={},
                         presets={}, images={}, path=tmp_path / "m.toml")
     facts = ModelFacts(tmp_path / "m.gguf", "x", "M", 41, 262144, 256, 8, 1, 4, 1)
     monkeypatch.setattr(bench_cli, "load_model_context",

@@ -164,13 +164,13 @@ def container_groups(runtime: str, model: ModelConfig, settings: dict[str, Any],
         ["-v", f"{g.hf_cache}:/root/.cache/huggingface"],
         ["-v", f"{g.llama_cache}:/root/.cache/llama.cpp"],
         ["-p", f"{port}:{port}"],
-        [image], *server_argv_groups(model.hf, settings, host, port),
+        [image], *server_argv_groups(model.fixed, settings, host, port),
     ]
 
 
 def native_groups(binary: str, model: ModelConfig, settings: dict[str, Any],
                   host: str, port: int) -> list[list[str]]:
-    return [[binary], *server_argv_groups(model.hf, settings, host, port)]
+    return [[binary], *server_argv_groups(model.fixed, settings, host, port)]
 
 
 def flatten(groups: list[list[str]]) -> list[str]:

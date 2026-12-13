@@ -48,14 +48,16 @@ def to_argv(settings: dict[str, Any]) -> list[str]:
 
 
 def server_argv_groups(
-    hf: str, settings: dict[str, Any], host: str, port: int
+    fixed: dict[str, Any], settings: dict[str, Any], host: str, port: int
 ) -> list[list[str]]:
     """build_server_argv, grouped per flag (for one-flag-per-line scripts)."""
-    return [["-hf", hf], *argv_groups(settings), ["--host", host], ["--port", str(port)]]
+    return [*argv_groups(fixed), *argv_groups(settings),
+            ["--host", host], ["--port", str(port)]]
 
 
 def build_server_argv(
-    hf: str, settings: dict[str, Any], host: str, port: int
+    fixed: dict[str, Any], settings: dict[str, Any], host: str, port: int
 ) -> list[str]:
-    """Full llama-server argument list: model ref, settings, then host/port."""
-    return [tok for group in server_argv_groups(hf, settings, host, port) for tok in group]
+    """Full llama-server argument list: the config's fixed top-level keys (model
+    identity), settings, then host/port."""
+    return [tok for group in server_argv_groups(fixed, settings, host, port) for tok in group]

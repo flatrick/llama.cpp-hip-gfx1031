@@ -56,7 +56,7 @@ def test_insertion_order_preserved() -> None:
 
 
 def test_build_server_argv_wraps_hf_host_port() -> None:
-    argv = build_server_argv("org/model:Q5", {"ctx_size": 4096}, "0.0.0.0", 8080)
+    argv = build_server_argv({"hf": "org/model:Q5"}, {"ctx_size": 4096}, "0.0.0.0", 8080)
     assert argv == [
         "-hf", "org/model:Q5",
         "--ctx-size", "4096",
@@ -69,3 +69,35 @@ def test_float_scientific_notation_pinned() -> None:
     # str() of small floats yields scientific notation; llama-server's
     # std::stof accepts it. Pin the format so a formatting change is caught.
     assert to_argv({"min_p": 1e-05}) == ["--min-p", "1e-05"]
+
+
+# Pinned before top-level keys became flags: an hf config must keep this argv.
+PINNED_SETTINGS = {"ctx_size": 32768, "n_cpu_moe": 36, "flash_attn": "on", "jinja": True,
+                   "no_warmup": False, "cram": 8192, "lora": ["a.gguf", "b.gguf"],
+                   "temp": 0.6}
+PINNED_ARGV = [
+    "-hf", "org/repo:Q8_0",
+    "--ctx-size", "32768", "--n-cpu-moe", "36", "--flash-attn", "on", "--jinja",
+    "-cram", "8192", "--lora", "a.gguf", "--lora", "b.gguf", "--temp", "0.6",
+    "--host", "127.0.0.1", "--port", "8080",
+]
+
+
+def test_hf_config_argv_pinned() -> None:
+    assert build_server_argv({"hf": "org/repo:Q8_0"}, PINNED_SETTINGS, "127.0.0.1", 8080) == PINNED_ARGV
+
+
+def test_local_model_path_becomes_model_flag() -> None:
+    argv = build_server_argv({"model": "/m/a.gguf"}, {"ctx_size": 4096}, "h", 1)
+    assert argv[:4] == ["--model", "/m/a.gguf", "--ctx-size", "4096"]
+
+
+def test_hf_keeps_single_dash_flag() -> None:
+    assert build_server_argv({"hf": "org/repo:Q8_0"}, {}, "h", 1)[:2] == ["-hf", "org/repo:Q8_0"]
+
+
+def test_engram_shard_at_top_level_before_settings() -> None:
+    argv = build_server_argv({"model": "/m/a.gguf", "shard": "/e/ple.gguf_file"},
+                             {"ctx_size": 4096}, "h", 1)
+    assert argv[:4] == ["--model", "/m/a.gguf", "--shard", "/e/ple.gguf_file"]
+    assert argv[4] == "--ctx-size"

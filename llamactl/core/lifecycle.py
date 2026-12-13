@@ -227,7 +227,7 @@ def launch_container(
         "-v", f"{global_cfg.llama_cache}:/root/.cache/llama.cpp",
         "-p", f"{port}:{port}",
         image,
-        *build_server_argv(model.hf, resolved_settings, "0.0.0.0", port),
+        *build_server_argv(model.fixed, resolved_settings, "0.0.0.0", port),
     ]
 
     result = runner(cmd)
@@ -262,7 +262,7 @@ def launch_native(
     has_gfx1031: Callable[[str], bool] = hip_build_has_target,
 ) -> ServerInfo:
     """
-    Builds cmd: [binary, *build_server_argv(model.hf, resolved_settings, "0.0.0.0", port)]
+    Builds cmd: [binary, *build_server_argv(model.fixed, resolved_settings, "0.0.0.0", port)]
     env_extra: ROCm only — native_rocm_env(): HSA_OVERRIDE_GFX_VERSION=10.3.0
     unless the build has gfx1031 code or the override is already set.
     log_path: state_dir / "logs" / f"{started_at.replace(':', '-')}-{model.id}.log"
@@ -275,7 +275,7 @@ def launch_native(
     host = "0.0.0.0"
     started_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
-    cmd = [binary, *build_server_argv(model.hf, resolved_settings, host, port)]
+    cmd = [binary, *build_server_argv(model.fixed, resolved_settings, host, port)]
 
     env_extra: dict[str, str] = {}
     if backend == "rocm":

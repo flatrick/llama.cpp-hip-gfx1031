@@ -44,7 +44,7 @@ def _global_cfg(**kwargs) -> GlobalConfig:
 
 def _model(**kwargs) -> ModelConfig:
     defaults = dict(
-        id="qwen3-9b", name="Qwen 9B", hf="org/model:file",
+        id="qwen3-9b", name="Qwen 9B", fixed={"hf": "org/model:file"},
         settings={"ctx_size": 4096, "n_gpu_layers": -1},
         backends={}, presets={}, images={},
         path=Path("/fake/qwen3-9b.toml"),

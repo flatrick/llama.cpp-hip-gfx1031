@@ -33,12 +33,37 @@ class GlobalConfig:
 class ModelConfig:
     id: str
     name: str
-    hf: str
+    # Top-level scalar keys except `name`: llama-server flags that fix the model's
+    # identity (`model` or `hf`, `shard`, ...). They come first in the argv and
+    # no settings layer may override them.
+    fixed: dict[str, Any]
     settings: dict[str, Any]
     backends: dict[str, dict[str, Any]]
     presets: dict[str, dict[str, Any]]
     images: dict[str, str]
     path: Path
+
+    @property
+    def model_path(self) -> Path | None:
+        """The local GGUF (`model`), or None for an `hf` config."""
+        value = self.fixed.get("model")
+        return Path(value) if isinstance(value, str) else None
+
+    @property
+    def hf(self) -> str | None:
+        """The `org/repo:QUANT` spec (`hf`), or None for a local-path config."""
+        value = self.fixed.get("hf")
+        return value if isinstance(value, str) else None
+
+    @property
+    def shards(self) -> list[Path]:
+        """Extra GGUF shards (`shard`, e.g. an engram): a comma-separated string or a list."""
+        return _shard_paths(self.fixed.get("shard"))
+
+
+def _shard_paths(value: Any) -> list[Path]:
+    items = value if isinstance(value, list) else [value] if value is not None else []
+    return [Path(p) for item in items for p in str(item).split(",") if p]
 
 
 def expand_home(value: Any) -> Any:
@@ -102,10 +127,13 @@ def load_model(path: Path) -> ModelConfig:
 
 
 def _build_model_config(data: dict[str, Any], path: Path) -> ModelConfig:
-    if "hf" not in data:
-        raise ConfigError(f"{path}: missing required key 'hf'")
-    hf = _require_str(path, "hf", data["hf"])
     name = _require_str(path, "name", data.get("name", path.stem))
+    fixed = {k: v for k, v in data.items() if k != "name" and not isinstance(v, dict)}
+    if "model" not in fixed and "hf" not in fixed:
+        raise ConfigError(f"{path}: needs one of 'model' (local path) or 'hf'")
+    for key in ("model", "hf"):
+        if key in fixed:
+            _require_str(path, key, fixed[key])
     settings = dict(_require_table(path, "settings", data.get("settings", {})))
     backends = {
         k: dict(_require_table(path, f"backends.{k}", v))
@@ -123,7 +151,7 @@ def _build_model_config(data: dict[str, Any], path: Path) -> ModelConfig:
     return ModelConfig(
         id=path.stem,
         name=name,
-        hf=hf,
+        fixed=fixed,
         settings=settings,
         backends=backends,
         presets=presets,
