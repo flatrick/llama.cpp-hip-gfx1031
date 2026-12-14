@@ -29,6 +29,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -137,10 +138,36 @@ def list_info(model_arg: str | None, preset_arg: str | None, backend: str | None
             print(f"  (none — preset '{preset_arg}' not found in any model config)")
         return
 
-    print(f"{'ID':<30}  {'Name':<40}  Presets")
-    print(f"{'─' * 30}  {'─' * 40}  {'─' * 30}")
+    width = shutil.get_terminal_size().columns if sys.stdout.isatty() else None
+    for line in format_rows(models, width):
+        print(line)
+
+
+def format_rows(models: list[ModelConfig], width: int | None) -> list[str]:
+    """The model table: ID and Name as wide as their longest value, then Presets.
+
+    With a `width`, the Presets column wraps between preset names and continues
+    under its own column. A name longer than the column stays whole on its own
+    line. `None` keeps one line per model (output that is not a terminal).
+    """
+    id_w = max([len("ID"), *(len(m.id) for m in models)])
+    name_w = max([len("Name"), *(len(m.name) for m in models)])
+    indent = id_w + 2 + name_w + 2
+    col = None if width is None else max(width - indent, 1)
+    rule = 30 if col is None else max(len("Presets"), min(30, col))
+    lines = [f"{'ID':<{id_w}}  {'Name':<{name_w}}  Presets",
+             f"{'─' * id_w}  {'─' * name_w}  {'─' * rule}"]
     for m in models:
-        print(f"{m.id:<30}  {m.name:<40}  {', '.join(m.presets) or '(none)'}")
+        presets = ", ".join(m.presets) or "(none)"
+        prefix = f"{m.id:<{id_w}}  {m.name:<{name_w}}  "
+        if col is None:
+            lines.append(prefix + presets)
+            continue
+        parts = textwrap.wrap(presets, width=col, break_on_hyphens=False,
+                              break_long_words=False)
+        lines.append(prefix + parts[0])
+        lines.extend(" " * indent + part for part in parts[1:])
+    return lines
 
 
 # ── command building ──────────────────────────────────────────────────────────

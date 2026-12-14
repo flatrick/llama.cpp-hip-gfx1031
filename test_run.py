@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 import run
-from llamactl.core.config import GlobalConfig, resolve_settings
+from llamactl.core.config import GlobalConfig, ModelConfig, resolve_settings
 
 MODEL_TOML = """\
 name = "Test MoE"
@@ -196,3 +196,49 @@ def test_list_preset_filter(capsys: pytest.CaptureFixture[str]) -> None:
     run.list_info(None, "thinking", None)
     out = capsys.readouterr().out
     assert "test-moe" in out and "dense" not in out
+
+
+PRESETS = ["thinking-unrestricted", "thinking-unrestricted-chat", "thinking-budgeted",
+           "thinking-budgeted-chat", "thinking-disabled", "agents-4"]
+
+
+def _cfg(mid: str, name: str, presets: list[str]) -> ModelConfig:
+    return ModelConfig(id=mid, name=name, fixed={"hf": "org/m:q"}, settings={},
+                       backends={}, presets={p: {} for p in presets}, images={},
+                       path=Path(f"/fake/{mid}.toml"))
+
+
+def _models() -> list[ModelConfig]:
+    return [_cfg("short", "Short", []), _cfg("qwen-moe-mtp", "Qwen MoE MTP", PRESETS)]
+
+
+def _presets_in(lines: list[str]) -> list[str]:
+    return [p.strip() for line in lines[2:] for p in line.split("  ")[-1].split(",") if p.strip()]
+
+
+def test_rows_size_id_and_name_columns_to_data() -> None:
+    lines = run.format_rows(_models(), None)
+    assert lines[0] == "ID            Name          Presets"
+    assert lines[2] == "short         Short         (none)"
+
+
+def test_rows_unwrapped_keep_one_line_per_model() -> None:
+    for width in (None, 500):
+        lines = run.format_rows(_models(), width)
+        assert len(lines) == 4
+        assert lines[3].endswith(", ".join(PRESETS))
+
+
+def test_rows_wrap_between_names_under_the_presets_column() -> None:
+    lines = run.format_rows(_models(), 80)
+    indent = len("qwen-moe-mtp  Qwen MoE MTP  ")
+    assert len(lines) > 4
+    assert all(len(line) <= 80 for line in lines)
+    assert all(line.startswith(" " * indent) and line[indent] != " " for line in lines[4:])
+    assert _presets_in(lines)[1:] == PRESETS   # whole names, in order ([0] is "(none)")
+
+
+def test_rows_name_longer_than_column_stays_whole() -> None:
+    lines = run.format_rows(_models(), 35)   # Presets column is 7 wide
+    assert _presets_in(lines)[1:] == PRESETS
+    assert lines[3].endswith("thinking-unrestricted,")
